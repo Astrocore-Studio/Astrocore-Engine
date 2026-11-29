@@ -709,6 +709,15 @@ impl Prototypes {
         self.kinds.get(kind)?.resolved.get(id).map(Arc::as_ref)
     }
 
+    /// Абстрактна ли запись любого вида (`Abstract` в Robust). В `resolved_node` ключа
+    /// `abstract` нет: он не наследуется и убирается при слиянии.
+    pub fn is_abstract(&self, kind: &str, id: &str) -> bool {
+        self.kinds
+            .get(kind)
+            .and_then(|k| k.raw.get(id))
+            .is_some_and(|entry| entry.is_abstract)
+    }
+
     /// Родители записи, как они заданы в данных (`Parents` в Robust). Для полей, которые
     /// складываются с родительскими (`[AlwaysPushInheritance]`) вне прототипов сущностей.
     pub fn parents(&self, kind: &str, id: &str) -> &[String] {

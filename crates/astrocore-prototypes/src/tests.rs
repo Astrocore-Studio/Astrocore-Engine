@@ -172,6 +172,9 @@ fn typed_prototypes_with_always_push_field() {
     let (world, _) = world();
     let prototypes = world.resource::<Prototypes>();
     assert!(prototypes.get::<Reagent>("Base").is_none());
+    assert!(prototypes.is_abstract("reagent", "Base"));
+    assert!(!prototypes.is_abstract("reagent", "Water"));
+    assert!(!prototypes.is_abstract("reagent", "Nothing"));
     let water = prototypes.get::<Reagent>("Water").unwrap();
     assert_eq!(water.boiling_point, Some(100.0));
     assert_eq!(water.tags, ["drink", "liquid"]);
