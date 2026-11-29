@@ -155,6 +155,7 @@ impl Plugin for ClientPlugin {
                 Update,
                 (
                     audio::play_queued,
+                    audio::stop_streams,
                     audio::update_ambient,
                     audio::update_emitters,
                 )

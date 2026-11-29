@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use astrocore_audio::{
-    AmbientSound, AudioParams, AudioWorldExt, QueuedSound, SoundQueue, SoundSource, volume_to_gain,
+    AmbientSound, AudioParams, AudioWorldExt, QueuedSound, SoundQueue, SoundSource, SoundStream,
+    SoundStreams, volume_to_gain,
 };
 use astrocore_map::{Transform as GameTransform, TransformWorldExt};
 use astrocore_net::Detached;
@@ -63,6 +64,7 @@ impl Sounds {
 pub(crate) struct Emitter {
     source: SoundSource<bevy_ecs::entity::Entity>,
     params: AudioParams,
+    stream: Option<SoundStream>,
 }
 
 /// Фоновые звуки, которые сейчас играют: сущность игры → проигрыватель.
@@ -120,6 +122,7 @@ fn spawn_player(
             Emitter {
                 source: sound.source,
                 params: sound.params,
+                stream: sound.stream,
             },
         ))
         .id()
@@ -147,6 +150,28 @@ pub(crate) fn play_queued(
         }
         if let Some(handle) = sounds.load(&resources, &mut assets, &sound.path) {
             spawn_player(&mut commands, handle, &sound, volume);
+        }
+    }
+}
+
+/// Останавливает потоки, которые остановил мир игры, и зацикленные звуки исчезнувших
+/// сущностей.
+pub(crate) fn stop_streams(
+    mut commands: Commands,
+    mut game: ResMut<Game>,
+    playing: Query<(Entity, &Emitter)>,
+) {
+    let stopped = match game.0.get_resource_mut::<SoundStreams>() {
+        Some(mut streams) => std::mem::take(&mut streams.stopped),
+        None => Vec::new(),
+    };
+    for (player, emitter) in &playing {
+        let stop = emitter.stream.is_some_and(|s| stopped.contains(&s))
+            || (emitter.params.looped
+                && emitter.stream.is_some()
+                && matches!(emitter.source, SoundSource::Entity(e) if game.0.get_entity(e).is_err()));
+        if stop {
+            commands.entity(player).despawn();
         }
     }
 }
@@ -236,6 +261,7 @@ pub(crate) fn update_ambient(
                 ..params
             },
             source: SoundSource::Entity(entity),
+            stream: None,
         };
         // Громкость выставит `update_emitters` в этом же кадре.
         playing

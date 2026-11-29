@@ -240,6 +240,20 @@ pub struct QueuedSound {
     pub path: String,
     pub params: AudioParams,
     pub source: SoundSource<Entity>,
+    /// Номер потока, по которому звук можно остановить.
+    pub stream: Option<SoundStream>,
+}
+
+/// Номер локального звука, который можно остановить (`AudioComponent` Robust, `Stop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SoundStream(pub u64);
+
+/// Выданные номера потоков и потоки, которые пора остановить. Ресурс `World` клиента.
+#[derive(Resource, Debug, Default)]
+pub struct SoundStreams {
+    next: u64,
+    /// Остановить: слой окна забирает их каждый кадр.
+    pub stopped: Vec<SoundStream>,
 }
 
 /// Звуки, которые клиенту пора проиграть: слой окна забирает их каждый кадр. Ресурс `World`.
@@ -294,6 +308,18 @@ pub trait AudioWorldExt {
 
     /// Клиент: проиграть звук у себя.
     fn play_local(&mut self, sound: &SoundSpecifier, source: SoundSource<Entity>);
+
+    /// Клиент: проиграть звук у себя и получить номер потока, чтобы остановить его
+    /// (`PlayLocal` с сущностью звука). Зацикленный звук от сущности смолкает и сам, когда
+    /// сущность исчезает.
+    fn play_local_stream(
+        &mut self,
+        sound: &SoundSpecifier,
+        source: SoundSource<Entity>,
+    ) -> Option<SoundStream>;
+
+    /// Клиент: остановить поток (`Audio.Stop`).
+    fn stop_stream(&mut self, stream: SoundStream);
 }
 
 /// Сессии, чей игрок слышит звук из точки карты.
@@ -406,8 +432,41 @@ impl AudioWorldExt for World {
                     path,
                     params,
                     source,
+                    stream: None,
                 });
         }
+    }
+
+    fn play_local_stream(
+        &mut self,
+        sound: &SoundSpecifier,
+        source: SoundSource<Entity>,
+    ) -> Option<SoundStream> {
+        let (path, params) = self.resolve_sound(sound)?;
+        let stream = {
+            let mut streams = self.get_resource_or_insert_with(SoundStreams::default);
+            streams.next += 1;
+            SoundStream(streams.next)
+        };
+        self.get_resource_or_insert_with(SoundQueue::default)
+            .0
+            .push(QueuedSound {
+                path,
+                params,
+                source,
+                stream: Some(stream),
+            });
+        Some(stream)
+    }
+
+    fn stop_stream(&mut self, stream: SoundStream) {
+        // Ещё не запущенный звук снимается из очереди.
+        if let Some(mut queue) = self.get_resource_mut::<SoundQueue>() {
+            queue.0.retain(|sound| sound.stream != Some(stream));
+        }
+        self.get_resource_or_insert_with(SoundStreams::default)
+            .stopped
+            .push(stream);
     }
 }
 
@@ -437,6 +496,7 @@ fn receive(world: &mut World, event: &mut NetEvent<PlaySound>) {
             path: event.event.path.clone(),
             params: event.event.params,
             source,
+            stream: None,
         });
 }
 

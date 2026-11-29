@@ -203,3 +203,24 @@ fn only_players_in_range_hear_positional_sounds() {
         (5.0, -10.0, true)
     );
 }
+
+#[test]
+fn local_streams_can_be_stopped_before_and_after_they_start() {
+    let mut world = World::new();
+    setup(&mut world);
+    let sound = SoundSpecifier::path("/Audio/Machines/microwave_loop.ogg");
+    let first = world
+        .play_local_stream(&sound, SoundSource::Global)
+        .unwrap();
+    let second = world
+        .play_local_stream(&sound, SoundSource::Global)
+        .unwrap();
+    assert_ne!(first, second);
+    assert_eq!(world.resource::<SoundQueue>().0.len(), 2);
+    // Ещё в очереди — снимается оттуда и отмечается остановленным.
+    world.stop_stream(first);
+    let queue = &world.resource::<SoundQueue>().0;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].stream, Some(second));
+    assert_eq!(world.resource::<SoundStreams>().stopped, vec![first]);
+}
