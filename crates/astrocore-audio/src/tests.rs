@@ -202,6 +202,26 @@ fn only_players_in_range_hear_positional_sounds() {
         (ambient[0].range, ambient[0].volume, ambient[0].enabled),
         (5.0, -10.0, true)
     );
+
+    // Поток сервера: ближний слышит и получает свой номер, остановка доходит до него.
+    clients[0].resource_mut::<SoundQueue>().0.clear();
+    let stream = server
+        .play_entity_stream(&spark, generator, None)
+        .expect("поток");
+    pump(&mut server, &mut clients);
+    let local = clients[0].resource::<SoundQueue>().0[0]
+        .stream
+        .expect("номер у клиента");
+    server.stop_net_stream(stream);
+    pump(&mut server, &mut clients);
+    assert_eq!(clients[0].resource::<SoundStreams>().stopped, vec![local]);
+    assert!(clients[0].resource::<ReceivedSoundStreams>().0.is_empty());
+    // Дальний звука не слышал: остановку пропускает.
+    assert!(
+        clients[1]
+            .get_resource::<SoundStreams>()
+            .is_none_or(|s| s.stopped.is_empty())
+    );
 }
 
 #[test]

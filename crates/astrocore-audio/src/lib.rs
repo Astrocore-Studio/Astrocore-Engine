@@ -17,6 +17,7 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::resource::Resource;
 use bevy_ecs::world::World;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::HashMap;
 
 /// Дальность звука по умолчанию в тайлах (`SharedAudioSystem.DefaultSoundRange`).
 pub const DEFAULT_SOUND_RANGE: f32 = 15.0;
@@ -232,6 +233,14 @@ pub struct PlaySound {
     pub path: String,
     pub params: AudioParams,
     pub source: SoundSource<NetEntity>,
+    /// Номер потока сервера, если звук можно остановить.
+    pub stream: Option<u64>,
+}
+
+/// Сообщение сервера клиентам: остановить поток (`Audio.Stop` для звука из `PlayPvs`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StopSound {
+    pub stream: u64,
 }
 
 /// Звук в очереди клиента.
@@ -255,6 +264,17 @@ pub struct SoundStreams {
     /// Остановить: слой окна забирает их каждый кадр.
     pub stopped: Vec<SoundStream>,
 }
+
+/// Выданные сервером номера потоков. Ресурс `World` сервера.
+#[derive(Resource, Debug, Default)]
+pub struct NetSoundStreams {
+    next: u64,
+}
+
+/// Потоки сервера, которые играют у клиента: номер сервера → свой поток. Ресурс `World`
+/// клиента.
+#[derive(Resource, Debug, Default)]
+pub struct ReceivedSoundStreams(pub HashMap<u64, SoundStream>);
 
 /// Звуки, которые клиенту пора проиграть: слой окна забирает их каждый кадр. Ресурс `World`.
 #[derive(Resource, Debug, Default)]
@@ -302,6 +322,19 @@ pub trait AudioWorldExt {
     /// Сервер: проиграть звук от сущности всем, кто в пределах слышимости. `except` —
     /// сущность игрока, который уже проиграл звук сам (предсказание).
     fn play_entity(&mut self, sound: &SoundSpecifier, source: Entity, except: Option<Entity>);
+
+    /// Сервер: проиграть звук от сущности, как [`Self::play_entity`], и получить номер
+    /// потока, чтобы потом остановить его у всех (`PlayPvs` с сущностью звука и `Stop`).
+    /// Кто подошёл к источнику позже, звука не слышит.
+    fn play_entity_stream(
+        &mut self,
+        sound: &SoundSpecifier,
+        source: Entity,
+        except: Option<Entity>,
+    ) -> Option<SoundStream>;
+
+    /// Сервер: остановить поток из [`Self::play_entity_stream`] у всех клиентов.
+    fn stop_net_stream(&mut self, stream: SoundStream);
 
     /// Сервер: проиграть звук из точки карты.
     fn play_at(&mut self, sound: &SoundSpecifier, at: MapCoordinates, except: Option<Entity>);
@@ -382,29 +415,34 @@ impl AudioWorldExt for World {
                 path,
                 params,
                 source: SoundSource::Global,
+                stream: None,
             };
             self.send_net_event(target, &event);
         }
     }
 
     fn play_entity(&mut self, sound: &SoundSpecifier, source: Entity, except: Option<Entity>) {
-        let (Some(at), Some(net)) = (
-            self.map_coordinates(source),
-            self.get::<NetEntity>(source).copied(),
-        ) else {
-            return;
+        send_entity_sound(self, sound, source, except, None);
+    }
+
+    fn play_entity_stream(
+        &mut self,
+        sound: &SoundSpecifier,
+        source: Entity,
+        except: Option<Entity>,
+    ) -> Option<SoundStream> {
+        let id = {
+            let mut streams = self.get_resource_or_insert_with(NetSoundStreams::default);
+            streams.next += 1;
+            streams.next
         };
-        let Some((path, params)) = self.resolve_sound(sound) else {
-            return;
-        };
-        let event = PlaySound {
-            path,
-            params,
-            source: SoundSource::Entity(net),
-        };
-        for session in listeners(self, at, params.max_distance, except) {
-            self.send_net_event(NetTarget::Session(session), &event);
-        }
+        send_entity_sound(self, sound, source, except, Some(id)).then_some(SoundStream(id))
+    }
+
+    fn stop_net_stream(&mut self, stream: SoundStream) {
+        // Слушателей не запоминаем: остановка — короткое сообщение всем, чужой номер
+        // клиент пропускает.
+        self.send_net_event(NetTarget::All, &StopSound { stream: stream.0 });
     }
 
     fn play_at(&mut self, sound: &SoundSpecifier, at: MapCoordinates, except: Option<Entity>) {
@@ -418,6 +456,7 @@ impl AudioWorldExt for World {
                 position: at.position,
                 z: at.z,
             },
+            stream: None,
         };
         for session in listeners(self, at, params.max_distance, except) {
             self.send_net_event(NetTarget::Session(session), &event);
@@ -470,6 +509,48 @@ impl AudioWorldExt for World {
     }
 }
 
+/// Разослать звук от сущности слышащим; `false` — источника нет на карте или звук не найден.
+fn send_entity_sound(
+    world: &mut World,
+    sound: &SoundSpecifier,
+    source: Entity,
+    except: Option<Entity>,
+    stream: Option<u64>,
+) -> bool {
+    let (Some(at), Some(net)) = (
+        world.map_coordinates(source),
+        world.get::<NetEntity>(source).copied(),
+    ) else {
+        return false;
+    };
+    let Some((path, params)) = world.resolve_sound(sound) else {
+        return false;
+    };
+    let event = PlaySound {
+        path,
+        params,
+        source: SoundSource::Entity(net),
+        stream,
+    };
+    for session in listeners(world, at, params.max_distance, except) {
+        world.send_net_event(NetTarget::Session(session), &event);
+    }
+    true
+}
+
+fn receive_stop(world: &mut World, event: &mut NetEvent<StopSound>) {
+    if event.session.is_some() {
+        return;
+    }
+    let Some(stream) = world
+        .get_resource_mut::<ReceivedSoundStreams>()
+        .and_then(|mut streams| streams.0.remove(&event.event.stream))
+    else {
+        return;
+    };
+    world.stop_stream(stream);
+}
+
 fn receive(world: &mut World, event: &mut NetEvent<PlaySound>) {
     // Звуки приходят только от сервера.
     if event.session.is_some() {
@@ -489,6 +570,18 @@ fn receive(world: &mut World, event: &mut NetEvent<PlaySound>) {
             }
         }
     };
+    let stream = event.event.stream.map(|id| {
+        let stream = {
+            let mut streams = world.get_resource_or_insert_with(SoundStreams::default);
+            streams.next += 1;
+            SoundStream(streams.next)
+        };
+        world
+            .get_resource_or_insert_with(ReceivedSoundStreams::default)
+            .0
+            .insert(id, stream);
+        stream
+    });
     world
         .get_resource_or_insert_with(SoundQueue::default)
         .0
@@ -496,7 +589,7 @@ fn receive(world: &mut World, event: &mut NetEvent<PlaySound>) {
             path: event.event.path.clone(),
             params: event.event.params,
             source,
-            stream: None,
+            stream,
         });
 }
 
@@ -510,6 +603,8 @@ impl GamePlugin for AudioPlugin {
         world.register_net_serde::<AmbientSound>();
         world.register_net_event::<PlaySound>();
         world.subscribe_net_event::<PlaySound>(receive);
+        world.register_net_event::<StopSound>();
+        world.subscribe_net_event::<StopSound>(receive_stop);
     }
 }
 
