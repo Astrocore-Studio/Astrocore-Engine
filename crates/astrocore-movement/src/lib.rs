@@ -195,6 +195,12 @@ pub struct MovementSpeedModifier {
     pub base_weightless_friction: f32,
     pub base_weightless_modifier: f32,
     pub base_weightless_acceleration: f32,
+    /// Множители трения на полу (с вводом и без) и разгона от снаряжения и эффектов
+    /// (`RefreshFrictionModifiersEvent` SS14): их задаёт игра, клиент получает их с
+    /// компонентом для предсказания.
+    pub friction_modifier: f32,
+    pub friction_no_input_modifier: f32,
+    pub acceleration_modifier: f32,
 }
 
 impl Default for MovementSpeedModifier {
@@ -210,6 +216,9 @@ impl Default for MovementSpeedModifier {
             base_weightless_friction: 1.0,
             base_weightless_modifier: 0.7,
             base_weightless_acceleration: 1.0,
+            friction_modifier: 1.0,
+            friction_no_input_modifier: 1.0,
+            acceleration_modifier: 1.0,
         }
     }
 }
@@ -327,10 +336,16 @@ pub fn mover_step(world: &mut World, entity: Entity, dt: f32) {
         } else {
             speeds.base_sprint_speed * speeds.sprint_speed_modifier
         };
+        // С вводом и без — своё трение (`Friction`, `FrictionNoInput`).
+        let modifier = if held.direction() != Vec2::ZERO {
+            speeds.friction_modifier
+        } else {
+            speeds.friction_no_input_modifier
+        };
         (
             held.direction() * speed,
-            speeds.base_acceleration,
-            speeds.base_friction * world.cvar(&TILE_FRICTION),
+            speeds.base_acceleration * speeds.acceleration_modifier,
+            speeds.base_friction * modifier * world.cvar(&TILE_FRICTION),
             true,
         )
     };

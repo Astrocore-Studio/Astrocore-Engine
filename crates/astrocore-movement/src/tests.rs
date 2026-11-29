@@ -220,6 +220,29 @@ fn mover_reaches_sprint_speed_and_stops_quickly() {
 }
 
 #[test]
+fn friction_modifier_keeps_a_released_mob_sliding() {
+    let speed_after_release = |modifier: f32| {
+        let mut link = Link::new(0);
+        let (world, mob) = (&mut link.server, link.mob);
+        world.entity_mut(mob).insert(MovementSpeedModifier {
+            friction_no_input_modifier: modifier,
+            ..MovementSpeedModifier::default()
+        });
+        world.get_mut::<InputMover>(mob).unwrap().held = MoveButtons::RIGHT;
+        for _ in 0..10 {
+            world.run_tick();
+        }
+        world.get_mut::<InputMover>(mob).unwrap().held = MoveButtons::NONE;
+        for _ in 0..5 {
+            world.run_tick();
+        }
+        world.get::<Physics>(mob).unwrap().linear_velocity.x
+    };
+    // Скользкий пол: без ввода трение меньше — тело катится дальше.
+    assert!(speed_after_release(0.2) > speed_after_release(1.0) + 1.0);
+}
+
+#[test]
 fn prediction_leads_server_and_converges_under_latency() {
     for delay in [0usize, 3, 8] {
         let mut link = Link::new(delay);
