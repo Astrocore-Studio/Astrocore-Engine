@@ -82,6 +82,19 @@ impl Broadphase {
         self.contacts.len()
     }
 
+    /// Сущности, чьи фикстуры касаются фикстур `entity` (`GetContactingEntities` Robust):
+    /// и твёрдые, и нет, без повторов, в порядке пар.
+    pub fn contacting_entities(&self, entity: Entity) -> Vec<Entity> {
+        let mut list = Vec::new();
+        for pair in self.pairs_of.get(&entity).into_iter().flatten() {
+            let other = if pair.0 == entity { pair.2 } else { pair.0 };
+            if other != entity && !list.contains(&other) {
+                list.push(other);
+            }
+        }
+        list
+    }
+
     fn forget_pair(&mut self, pair: Pair) {
         self.contacts.remove(&pair);
         for entity in [pair.0, pair.2] {

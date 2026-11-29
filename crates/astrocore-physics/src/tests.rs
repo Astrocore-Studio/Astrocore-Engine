@@ -289,6 +289,26 @@ fn sensors_report_touch_without_blocking() {
 }
 
 #[test]
+fn contacting_entities_lists_touching_bodies() {
+    let scene = &mut Scene::new();
+    let puddle = scene.spawn("Puddle", 5.5, 5.5);
+    let mob = scene.spawn("Mob", 3.5, 5.5);
+    scene.walk(mob, Vec2::new(4.0, 0.0), 15);
+    let broadphase = scene.world.resource::<Broadphase>();
+    // Две фикстуры лужи касаются тела — в списке одна сущность.
+    assert_eq!(broadphase.contacting_entities(mob), [puddle]);
+    assert_eq!(broadphase.contacting_entities(puddle), [mob]);
+    scene.walk(mob, Vec2::new(4.0, 0.0), 45);
+    assert!(
+        scene
+            .world
+            .resource::<Broadphase>()
+            .contacting_entities(mob)
+            .is_empty()
+    );
+}
+
+#[test]
 fn prevent_collide_lets_bodies_pass() {
     let scene = &mut Scene::new();
     for y in 0..10 {
