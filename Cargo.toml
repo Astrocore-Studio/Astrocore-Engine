@@ -20,6 +20,7 @@ members = [
     "crates/astrocore-client",
     "crates/astrocore-transport",
     "crates/astrocore-grid2d",
+    "crates/astrocore-noise",
 ]
 
 [workspace.package]
@@ -48,6 +49,7 @@ astrocore-loc = { path = "crates/astrocore-loc" }
 astrocore-client = { path = "crates/astrocore-client" }
 astrocore-transport = { path = "crates/astrocore-transport" }
 astrocore-grid2d = { path = "crates/astrocore-grid2d" }
+astrocore-noise = { path = "crates/astrocore-noise" }
 bevy = { version = "=0.20.1", default-features = false }
 bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "multi_threaded", "async_executor"] }
 bevy_tasks = { version = "=0.20.1", default-features = false, features = ["multi_threaded", "async_executor"] }
