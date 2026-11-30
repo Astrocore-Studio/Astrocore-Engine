@@ -166,6 +166,10 @@ pub struct InputMover {
     /// Может ли сущность двигаться сама (оглушение, наручники и подобное выключают).
     #[serde(default = "yes")]
     pub can_move: bool,
+    /// Желаемая скорость последнего такта движения в осях карты (`InputMoverComponent.WishDir`
+    /// SS14): направление ввода, умноженное на скорость. Ноль — ввода нет.
+    #[serde(skip)]
+    pub wish_dir: Vec2,
 }
 
 impl Default for InputMover {
@@ -173,9 +177,15 @@ impl Default for InputMover {
         Self {
             held: MoveButtons::NONE,
             can_move: true,
+            wish_dir: Vec2::ZERO,
         }
     }
 }
+
+/// Набор систем движения ввода: системы, которые должны видеть итог движения такта
+/// (конвейеры), ставятся после него.
+#[derive(bevy_ecs::schedule::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MovementSystems;
 
 /// Скорости движения. В данных — компонент `MovementSpeedModifier`; значения по умолчанию —
 /// как в SS14.
@@ -359,6 +369,17 @@ pub fn mover_step(world: &mut World, entity: Entity, dt: f32) {
     {
         wish = Angle(-placement.rotation.0).rotate(wish);
     }
+    // Желаемая скорость в осях карты — для конвейеров (`WishDir`).
+    let world_wish = world
+        .get::<Transform>(entity)
+        .and_then(|t| t.grid().or(t.map()))
+        .and_then(|root| world.world_transform(root))
+        .map_or(wish, |placement| placement.rotation.rotate(wish));
+    if let Some(mut mover) = world.get_mut::<InputMover>(entity)
+        && mover.wish_dir != world_wish
+    {
+        mover.wish_dir = world_wish;
+    }
     if wish != Vec2::ZERO {
         friction = friction.min(acceleration);
     }
@@ -448,7 +469,9 @@ fn move_all(world: &mut World) {
         // Стоящие без ввода сущности пропускаются: их большинство.
         .filter(|(_, mover, body, paused)| {
             (!paused || body.ignore_paused)
-                && (mover.held != MoveButtons::NONE || body.linear_velocity != Vec2::ZERO)
+                && (mover.held != MoveButtons::NONE
+                    || body.linear_velocity != Vec2::ZERO
+                    || mover.wish_dir != Vec2::ZERO)
         })
         .map(|(entity, ..)| entity)
         .collect();
@@ -622,7 +645,7 @@ impl GamePlugin for MovementServerPlugin {
             PreUpdate,
             apply_queued_input.after(astrocore_net::server_receive),
         );
-        world.add_game_systems(Update, move_all);
+        world.add_game_systems(Update, move_all.in_set(MovementSystems));
     }
 }
 

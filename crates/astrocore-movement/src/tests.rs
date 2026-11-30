@@ -192,6 +192,11 @@ fn mover_reaches_sprint_speed_and_stops_quickly() {
         (velocity.x - 4.5).abs() < 1e-3 && velocity.y == 0.0,
         "{velocity}"
     );
+    // Желаемая скорость в осях карты (`WishDir`).
+    assert_eq!(
+        world.get::<InputMover>(mob).unwrap().wish_dir,
+        Vec2::new(4.5, 0.0)
+    );
     // Шаг вместо бега.
     world.get_mut::<InputMover>(mob).unwrap().held = MoveButtons::RIGHT.union(MoveButtons::WALK);
     for _ in 0..10 {
@@ -208,6 +213,7 @@ fn mover_reaches_sprint_speed_and_stops_quickly() {
         body.linear_velocity == Vec2::ZERO && !body.awake,
         "{body:?}"
     );
+    assert_eq!(world.get::<InputMover>(mob).unwrap().wish_dir, Vec2::ZERO);
     // Запрет движения.
     let mut mover = world.get_mut::<InputMover>(mob).unwrap();
     mover.can_move = false;
