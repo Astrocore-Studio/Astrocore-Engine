@@ -295,6 +295,59 @@ pub(crate) fn follow_view(
     }
 }
 
+/// Вид из чужой сущности в картинку (`ViewportControl` с глазом сущности, Robust): вторая
+/// камера мира стоит над сущностью и рисует в свою картинку. Видно то же, что рисуется для
+/// глаза игрока: сущности и гриды его карты и этажа.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EntityViewport {
+    /// Сущность мира игры, из которой вид.
+    pub target: bevy_ecs::entity::Entity,
+}
+
+/// Создать вид из сущности размером `size` пикселей: камера и картинка, в которую она
+/// рисует. Камеру удаляет тот, кто её создал.
+pub fn spawn_entity_viewport(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    target: bevy_ecs::entity::Entity,
+    size: UVec2,
+) -> (Entity, Handle<Image>) {
+    let image = images.add(Image::new_target_texture(
+        size.x.max(1),
+        size.y.max(1),
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        None,
+    ));
+    let camera = commands
+        .spawn((
+            EntityViewport { target },
+            Camera2d,
+            Camera {
+                // Раньше камеры мира: окно читает готовую картинку.
+                order: -2,
+                ..default()
+            },
+            bevy::camera::RenderTarget::Image(image.clone().into()),
+            world_projection(),
+        ))
+        .id();
+    (camera, image)
+}
+
+/// Камеры видов стоят над своими сущностями.
+pub(crate) fn follow_entity_viewports(
+    game: Res<Game>,
+    mut cameras: Query<(&EntityViewport, &mut Transform), Without<WorldCamera>>,
+) {
+    for (viewport, mut transform) in &mut cameras {
+        let Some(placement) = game.0.world_transform(viewport.target) else {
+            continue;
+        };
+        transform.translation.x = placement.position.x;
+        transform.translation.y = placement.position.y;
+    }
+}
+
 /// Камера мира поворачивается и приближается по глазу.
 pub(crate) fn apply_eye(
     eye: Res<Eye>,

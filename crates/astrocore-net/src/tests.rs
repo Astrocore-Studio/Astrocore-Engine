@@ -304,6 +304,25 @@ fn far_entities_arrive_only_when_player_comes_near() {
 }
 
 #[test]
+fn a_view_subscription_shows_what_is_around_another_entity() {
+    use crate::pvs::ViewSubscriberWorldExt;
+    let mut link = Link::new();
+    link.server.set_cvar(&PVS_RANGE, 10.0).unwrap();
+    let camera = link.spawn("Crowbar", 60.5, 2.5);
+    let far = link.spawn("Airlock", 62.5, 2.5);
+    link.join();
+    assert!(link.on_client(far).is_none());
+    let session = link.server.resource::<ServerNet>().session(CONN).unwrap();
+    link.server.add_view_subscriber(camera, session);
+    link.pump(2);
+    let far_client = link.on_client(far).unwrap();
+    assert!(link.client.get::<Detached>(far_client).is_none());
+    link.server.remove_view_subscriber(camera, session);
+    link.pump(2);
+    assert!(link.client.get::<Detached>(far_client).is_some());
+}
+
+#[test]
 fn container_contents_replicate_with_owner() {
     let mut link = Link::new();
     let locker = link.spawn("Locker", 4.5, 4.5);

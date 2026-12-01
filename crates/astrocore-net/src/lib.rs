@@ -38,7 +38,10 @@ pub use protocol::{
     ClientMessage, EntityState, GameState, MAX_STATE_PARTS, MAX_UNRELIABLE_BYTES, STATE_PART_BYTES,
     ServerMessage,
 };
-pub use pvs::{PVS_CHUNK_SIZE, PvsCell, PvsIndex, PvsOverrides, View, Visible, collect_visible};
+pub use pvs::{
+    PVS_CHUNK_SIZE, PvsCell, PvsIndex, PvsOverrides, View, ViewSubscriberWorldExt, Visible,
+    collect_visible,
+};
 pub use registry::{
     NetComponent, NetComponentInfo, NetError, NetRegistry, NetRegistryWorldExt, WriteContext,
 };

@@ -29,7 +29,10 @@ pub use sprite::{
 };
 pub use textures::{PIXELS_PER_TILE, StateTexture, Textures, rsi_direction};
 pub use unshaded::{UNSHADED_LAYER, UnshadedCamera, UnshadedMaterial};
-pub use view::{Eye, GameResources, VIEW_TILES, Views, WorldCamera, entity_label};
+pub use view::{
+    EntityViewport, Eye, GameResources, VIEW_TILES, Views, WorldCamera, entity_label,
+    spawn_entity_viewport,
+};
 pub use visualizer::{GenericVisualizer, SpriteLayerData};
 pub use windows::{Tooltip, UiAction, UiHover, UiStyle, WindowKinds, spawn_button, spawn_label};
 
@@ -144,6 +147,7 @@ impl Plugin for ClientPlugin {
                     view::sync_chunks,
                     view::sync_entities,
                     view::follow_view,
+                    view::follow_entity_viewports,
                     view::apply_eye,
                     unshaded::follow_world_camera,
                     lighting::update_lighting,

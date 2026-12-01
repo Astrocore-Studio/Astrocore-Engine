@@ -82,6 +82,39 @@ pub struct PvsOverrides {
     pub global: Vec<Entity>,
     /// Видны одной сессии: сессия → сущности.
     pub per_session: HashMap<Entity, Vec<Entity>>,
+    /// Дополнительные точки обзора сессии (`ViewSubscriberSystem` Robust): сессия видит и
+    /// то, что вокруг этих сущностей, как вокруг своей.
+    pub view_subscriptions: HashMap<Entity, Vec<Entity>>,
+}
+
+/// Подписки сессий на вид из сущностей (`ViewSubscriberSystem.AddViewSubscriber`).
+pub trait ViewSubscriberWorldExt {
+    /// Сессия видит и вокруг `eye`.
+    fn add_view_subscriber(&mut self, eye: Entity, session: Entity);
+    /// Сессия больше не видит вокруг `eye`.
+    fn remove_view_subscriber(&mut self, eye: Entity, session: Entity);
+}
+
+impl ViewSubscriberWorldExt for World {
+    fn add_view_subscriber(&mut self, eye: Entity, session: Entity) {
+        let mut overrides = self.get_resource_or_insert_with(PvsOverrides::default);
+        let eyes = overrides.view_subscriptions.entry(session).or_default();
+        if !eyes.contains(&eye) {
+            eyes.push(eye);
+        }
+    }
+
+    fn remove_view_subscriber(&mut self, eye: Entity, session: Entity) {
+        let Some(mut overrides) = self.get_resource_mut::<PvsOverrides>() else {
+            return;
+        };
+        if let Some(eyes) = overrides.view_subscriptions.get_mut(&session) {
+            eyes.retain(|e| *e != eye);
+            if eyes.is_empty() {
+                overrides.view_subscriptions.remove(&session);
+            }
+        }
+    }
 }
 
 /// Переносит сущность в клетку, соответствующую её положению.
@@ -286,5 +319,14 @@ pub(crate) fn register(world: &mut World) {
         if let Some(place) = world.get::<PvsPlace>(entity).map(|place| place.0) {
             world.resource_mut::<PvsIndex>().remove(place, entity);
         }
+        // Удалённая точка обзора больше никому не нужна.
+        let mut overrides = world.resource_mut::<PvsOverrides>();
+        overrides
+            .view_subscriptions
+            .values_mut()
+            .for_each(|eyes| eyes.retain(|e| *e != entity));
+        overrides
+            .view_subscriptions
+            .retain(|_, eyes| !eyes.is_empty());
     });
 }

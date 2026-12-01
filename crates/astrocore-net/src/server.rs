@@ -410,6 +410,10 @@ fn close_session(world: &mut World, conn: ConnId) {
         .resource_mut::<PvsOverrides>()
         .per_session
         .remove(&session);
+    world
+        .resource_mut::<PvsOverrides>()
+        .view_subscriptions
+        .remove(&session);
     world.despawn(session);
 }
 
@@ -614,6 +618,26 @@ fn build(
     };
     for &entity in &visible.entities {
         mark(&mut sync.seen, entity);
+    }
+    // Дополнительные точки обзора (`ViewSubscriber`): их группы, которых ещё нет.
+    if let Some(eyes) = overrides.view_subscriptions.get(&session_entity) {
+        let mut extra = Visible::default();
+        for &eye in eyes {
+            let Some(view) = view_of(world, Some(eye), range) else {
+                continue;
+            };
+            collect_visible(world, index, &view, &mut extra);
+            for group in extra.iter_groups() {
+                if !mark(&mut sync.seen, group[0]) {
+                    continue;
+                }
+                visible.groups.push(visible.entities.len() as u32);
+                for &entity in group {
+                    mark(&mut sync.seen, entity);
+                    visible.entities.push(entity);
+                }
+            }
+        }
     }
     // Принудительно видимые сущности и сущность игрока — отдельными группами с предками.
     let forced = overrides
