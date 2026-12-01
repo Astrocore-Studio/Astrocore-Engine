@@ -39,7 +39,7 @@ pub use transform::{
     AnchorStateChanged, EntParentChanged, MoveEvent, Placement, Transform, TransformError,
     TransformWorldExt, WorldTransform,
 };
-pub use traversal::GridTraversal;
+pub use traversal::{GridTraversal, check_traverse};
 
 /// Подключает пространство к миру: компоненты данных, ресурсы и подписки.
 pub struct MapPlugin;

@@ -1250,7 +1250,9 @@ pub fn step_physics(world: &mut World, dt: f32, only: Option<Entity>) {
 /// Система шага физики: этап `PostUpdate`.
 pub(crate) fn physics_system(world: &mut World) {
     let dt = world.resource::<GameTime>().frame_time();
+    let moving = crate::grid::moving_grids(world);
     step_physics(world, dt, None);
+    crate::grid::traverse_under(world, &moving);
 }
 
 /// Управление телами на `World`.

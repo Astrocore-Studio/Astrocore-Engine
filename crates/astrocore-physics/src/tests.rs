@@ -1074,3 +1074,20 @@ fn holes_that_keep_tiles_connected_split_nothing() {
     scene.run(1);
     assert!(scene.world.resource::<Splits>().0.is_empty());
 }
+
+#[test]
+fn a_moving_grid_picks_up_still_bodies_it_passes_over() {
+    let mut scene = Scene::new();
+    let ship = shuttle(&mut scene, Vec2::new(40.0, 0.0));
+    let map = scene.world.get::<Transform>(ship).unwrap().map().unwrap();
+    let drifting = scene
+        .world
+        .spawn_attached("Crate", EntityCoordinates::new(map, Vec2::new(44.5, 1.0)))
+        .unwrap();
+    scene.run(40);
+    assert_eq!(scene.world.parent(drifting), Some(map));
+    // Шаттл едет на ящик и подхватывает его, хотя тот не двигается сам.
+    scene.world.set_linear_velocity(ship, Vec2::new(3.0, 0.0));
+    scene.run(30);
+    assert_eq!(scene.world.parent(drifting), Some(ship));
+}

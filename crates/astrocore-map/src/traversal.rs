@@ -20,9 +20,16 @@ pub struct GridTraversal {
 }
 
 fn traverse(world: &mut World, entity: Entity, event: &mut MoveEvent) {
-    if world.resource::<GridTraversal>().suspended > 0
-        || (event.old_position == event.new_position && !event.parent_changed())
-    {
+    if event.old_position == event.new_position && !event.parent_changed() {
+        return;
+    }
+    check_traverse(world, entity);
+}
+
+/// Перевести сущность на грид под ней или на карту (`CheckTraverse`): и когда она движется
+/// сама, и когда над ней проходит грид.
+pub fn check_traverse(world: &mut World, entity: Entity) {
+    if world.resource::<GridTraversal>().suspended > 0 {
         return;
     }
     let Some(transform) = world.get::<Transform>(entity) else {

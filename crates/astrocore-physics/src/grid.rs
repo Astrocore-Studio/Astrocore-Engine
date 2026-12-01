@@ -3,6 +3,10 @@
 //! `GridFixtureSystem` Robust и плотность `SharedShuttleSystem.TileDensityMultiplier` SS14.
 //!
 //! Отличие: вместо фикстур по чанкам — проверка тайлов в общей рамке двух гридов.
+//!
+//! Двигавшийся грид проверяет сущности космоса в своей рамке: стоящие над его тайлами
+//! переходят на него и будятся (`SharedBroadphaseSystem.FindGridContacts` Robust @ 1afd692:
+//! они кладутся в буфер движения и проходят `CheckTraverse`).
 
 use astrocore_map::{CHUNK_SIZE, MapGrid, TileCoord, Transform, TransformWorldExt};
 use astrocore_math::{Box2, Vec2};
@@ -220,6 +224,43 @@ pub(crate) fn collide_grids(
 fn intersection(a: &Box2, b: &Box2) -> Option<Box2> {
     let result = Box2::new(a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3));
     (result.0 < result.2 && result.1 < result.3).then_some(result)
+}
+
+/// Гриды, которые сейчас движутся: после шага физики они проверяют сущности под собой.
+pub(crate) fn moving_grids(world: &mut World) -> Vec<Entity> {
+    let mut grids: Vec<Entity> = world
+        .query::<(Entity, &MapGrid, &Physics)>()
+        .iter(world)
+        .filter(|(_, _, body)| {
+            body.awake && (body.linear_velocity != Vec2::ZERO || body.angular_velocity != 0.0)
+        })
+        .map(|(entity, _, _)| entity)
+        .collect();
+    grids.sort();
+    grids
+}
+
+/// Сущности космоса в рамке грида (`FindGridContacts`): над тайлами — на грид, все — будятся.
+pub(crate) fn traverse_under(world: &mut World, grids: &[Entity]) {
+    use crate::PhysicsWorldExt;
+    for &grid in grids {
+        let Some((map, _, pose)) = grid_placement(world, grid) else {
+            continue;
+        };
+        let Some((bounds, lo, hi)) = grid_bounds(world, grid, &pose) else {
+            continue;
+        };
+        let mut found: Vec<Entity> = (lo..=hi)
+            .flat_map(|z| world.entities_intersecting(map, z, bounds))
+            .filter(|entity| *entity != grid && world.parent(*entity) == Some(map))
+            .collect();
+        found.sort();
+        found.dedup();
+        for entity in found {
+            world.wake_body(entity);
+            astrocore_map::check_traverse(world, entity);
+        }
+    }
 }
 
 /// Корень и поза тела грида: карта, на которой он стоит.
