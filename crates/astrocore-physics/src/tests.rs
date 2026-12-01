@@ -4,7 +4,7 @@ use astrocore_map::{
     ContainerKind, ContainerWorldExt, EntityCoordinates, MapWorldExt, SpawnWorldExt, Tile,
     TileCoord, Transform, TransformWorldExt,
 };
-use astrocore_math::{Box2, Vec2};
+use astrocore_math::{Angle, Box2, Vec2};
 use astrocore_net::NetServerPlugin;
 use astrocore_prototypes::{LoadReport, Prototypes};
 use bevy_ecs::entity::Entity;
@@ -724,6 +724,38 @@ fn grid_mass_and_center_come_from_tiles() {
         .world
         .set_tile(ship, TileCoord::new(2, 0, 0), Tile::new(1));
     assert_eq!(scene.world.get::<Physics>(ship).unwrap().mass, 5.0 * 800.0);
+}
+
+#[test]
+fn impulse_at_a_point_pushes_and_spins_about_the_center_of_mass() {
+    let mut scene = Scene::new();
+    let ship = shuttle(&mut scene, Vec2::new(40.0, 0.0));
+    let inertia = scene.world.get::<Physics>(ship).unwrap().inertia;
+    // Вверх за восточный край: плечо 1 от центра (1, 1), вращение против часовой.
+    scene
+        .world
+        .apply_linear_impulse_at(ship, Vec2::new(0.0, 800.0), Vec2::new(2.0, 1.0));
+    let body = scene.world.get::<Physics>(ship).unwrap();
+    assert_eq!(body.linear_velocity, Vec2::new(0.0, 0.25));
+    assert!((body.angular_velocity - 800.0 / inertia).abs() < 1e-6);
+    // В центре масс — без вращения; плечо поворачивается вместе с телом.
+    scene.world.set_angular_velocity(ship, 0.0);
+    scene
+        .world
+        .apply_linear_impulse_at(ship, Vec2::new(0.0, 800.0), Vec2::new(1.0, 1.0));
+    assert_eq!(
+        scene.world.get::<Physics>(ship).unwrap().angular_velocity,
+        0.0
+    );
+    scene
+        .world
+        .set_local_rotation(ship, Angle(std::f32::consts::FRAC_PI_2))
+        .unwrap();
+    scene
+        .world
+        .apply_linear_impulse_at(ship, Vec2::new(0.0, 800.0), Vec2::new(2.0, 1.0));
+    let angular = scene.world.get::<Physics>(ship).unwrap().angular_velocity;
+    assert!(angular.abs() < 1e-6, "{angular}");
 }
 
 #[test]

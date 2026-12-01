@@ -1265,6 +1265,12 @@ pub trait PhysicsWorldExt {
     /// момент инерции.
     fn apply_angular_impulse(&mut self, entity: Entity, impulse: f32);
 
+    /// Прикладывает импульс в точке `point` в осях тела (`ApplyLinearImpulse` с точкой
+    /// Robust): скорость — как у [`apply_linear_impulse`](Self::apply_linear_impulse), к
+    /// угловой добавляется `r × импульс`, делённое на момент инерции, где `r` — от центра
+    /// масс до точки в осях карты.
+    fn apply_linear_impulse_at(&mut self, entity: Entity, impulse: Vec2, point: Vec2);
+
     /// Задаёт угловую скорость и будит тело.
     fn set_angular_velocity(&mut self, entity: Entity, angular: f32);
 
@@ -1322,6 +1328,24 @@ impl PhysicsWorldExt for World {
         };
         let angular = body.angular_velocity + impulse * body.inv_inertia();
         self.set_angular_velocity(entity, angular);
+    }
+
+    fn apply_linear_impulse_at(&mut self, entity: Entity, impulse: Vec2, point: Vec2) {
+        let Some(body) = self.get::<Physics>(entity) else {
+            return;
+        };
+        if !body.body_type.is_movable() {
+            return;
+        }
+        let (local_center, angular, inv_inertia) =
+            (body.local_center, body.angular_velocity, body.inv_inertia());
+        self.apply_linear_impulse(entity, impulse);
+        let rotation = self
+            .world_transform(entity)
+            .map_or(Angle::ZERO, |at| at.rotation);
+        let arm = rotation.rotate(point - local_center);
+        let torque = arm.x * impulse.y - arm.y * impulse.x;
+        self.set_angular_velocity(entity, angular + inv_inertia * torque);
     }
 
     fn set_angular_velocity(&mut self, entity: Entity, angular: f32) {
