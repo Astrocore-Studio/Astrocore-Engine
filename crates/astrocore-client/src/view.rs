@@ -145,11 +145,21 @@ pub struct Eye {
     pub map: Option<bevy_ecs::entity::Entity>,
     pub position: Vec2,
     pub level: i16,
-    /// Поворот глаза (`Eye.Rotation`): минус поворот грида, на котором стоит игрок, — грид
-    /// на экране стоит ровно и поворачивается вместе с камерой.
+    /// Поворот глаза (`Eye.Rotation`): против осей ввода игрока (`InputMover`), без них —
+    /// против грида под ним; грид на экране стоит ровно и поворачивается вместе с камерой.
     pub rotation: Angle,
     /// Во сколько раз больше обычного видно (`Eye.Zoom`): больше единицы — дальше.
     pub zoom: f32,
+    /// Сглаживание поворота между тактами (`LerpingEyeComponent`).
+    lerp: EyeLerp,
+}
+
+/// Поворот глаза на прошлом такте и сейчас (`LastRotation`, `TargetRotation`).
+#[derive(Debug, Clone, Copy, Default)]
+struct EyeLerp {
+    last: Angle,
+    target: Angle,
+    tick: GameTick,
 }
 
 impl Default for Eye {
@@ -160,8 +170,22 @@ impl Default for Eye {
             level: 0,
             rotation: Angle::ZERO,
             zoom: 1.0,
+            lerp: EyeLerp::default(),
         }
     }
+}
+
+/// Поворот глаза сущности (`EyeLerpingSystem.GetRotation`): против осей ввода, иначе против
+/// грида под ней или карты.
+fn eye_rotation(world: &bevy_ecs::world::World, entity: bevy_ecs::entity::Entity) -> Angle {
+    if let Some(mover) = world.get::<astrocore_movement::InputMover>(entity) {
+        return Angle(-astrocore_movement::relative::get_parent_grid_angle(world, mover).0);
+    }
+    world
+        .get::<GameTransform>(entity)
+        .and_then(|transform| transform.grid().or(transform.map()))
+        .and_then(|relative| world.world_transform(relative))
+        .map_or(Angle::ZERO, |placement| Angle(-placement.rotation.0))
 }
 
 impl Eye {
@@ -200,10 +224,12 @@ pub(crate) fn spawn_camera(mut commands: Commands) {
     commands.spawn((WorldCamera, Camera2d, world_projection()));
 }
 
-/// Глаз следует за сущностью игрока, камера — за глазом.
+/// Глаз следует за сущностью игрока, камера — за глазом. Пока оси ввода догоняют новый
+/// грид, поворот между тактами сглаживается по доле такта (`EyeLerpingSystem.FrameUpdate`).
 pub(crate) fn follow_player(
     game: Res<Game>,
     views: Res<Views>,
+    fixed: Res<Time<Fixed>>,
     mut eye: ResMut<Eye>,
     mut camera: Single<&mut Transform, With<WorldCamera>>,
 ) {
@@ -217,11 +243,28 @@ pub(crate) fn follow_player(
     ) else {
         return;
     };
-    // Глаз повёрнут против грида под игроком (или карты), как `EyeLerpingSystem.GetRotation`.
-    let relative = transform.grid().or(transform.map());
-    let rotation = relative
-        .and_then(|relative| world.world_transform(relative))
-        .map_or(Angle::ZERO, |placement| Angle(-placement.rotation.0));
+    let time = world.resource::<GameTime>();
+    let (tick, paused) = (time.tick, time.paused);
+    if eye.lerp.tick != tick {
+        eye.lerp.last = eye.lerp.target;
+        eye.lerp.tick = tick;
+    }
+    let target = eye_rotation(world, entity);
+    eye.lerp.target = target;
+    let lerping = world
+        .get::<astrocore_movement::InputMover>(entity)
+        .is_some_and(|mover| mover.relative_rotation != mover.target_relative_rotation);
+    let shortest = Angle::shortest_distance(eye.lerp.last, target);
+    let rotation = if !lerping || shortest.0.abs() < 0.00001 {
+        target
+    } else {
+        let fraction = if paused {
+            1.0
+        } else {
+            fixed.overstep_fraction()
+        };
+        Angle(eye.lerp.last.0 + shortest.0 * fraction)
+    };
     eye.map = transform.map();
     eye.position = Vec2::new(placement.position.x, placement.position.y);
     eye.level = placement.level;

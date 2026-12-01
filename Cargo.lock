@@ -605,6 +605,7 @@ dependencies = [
  "astrocore-prototypes",
  "astrocore-resources",
  "bevy_ecs",
+ "postcard",
  "serde",
 ]
 

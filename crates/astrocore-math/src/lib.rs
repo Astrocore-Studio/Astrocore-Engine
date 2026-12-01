@@ -75,6 +75,38 @@ impl Angle {
         let theta = self.0.rem_euclid(TAU);
         Direction::from_index(((theta + FRAC_PI_4) / FRAC_PI_2) as u8 * 2)
     }
+
+    /// Кратчайший поворот от `a` до `b` со знаком (`ShortestDistance`).
+    pub fn shortest_distance(a: Angle, b: Angle) -> Angle {
+        let delta = (b.0 - a.0) % TAU;
+        Angle(2.0 * delta % TAU - delta)
+    }
+
+    /// Отрицательный угол — тем же положительным (`FlipPositive`).
+    pub fn flip_positive(self) -> Self {
+        if self.0 >= 0.0 {
+            self
+        } else {
+            Angle(self.0 + TAU)
+        }
+    }
+
+    /// Углы совпадают с точностью `tolerance` — доля большего из них, но не меньше её самой
+    /// (`EqualsApprox(other, tolerance)`); полные обороты не важны.
+    pub fn equals_approx(self, other: Angle, tolerance: f32) -> bool {
+        let positive = |theta: f32| {
+            let reduced = theta - (theta / TAU).trunc() * TAU;
+            if reduced >= 0.0 {
+                reduced
+            } else {
+                reduced + TAU
+            }
+        };
+        let close =
+            |a: f32, b: f32| (a - b).abs() <= (a.abs().max(b.abs()) * tolerance).max(tolerance);
+        let (a, b) = (positive(self.0), positive(other.0));
+        close(a, b) || close(a + TAU, b) || close(a, b + TAU)
+    }
 }
 
 impl std::ops::Add for Angle {
@@ -490,6 +522,20 @@ mod tests {
             Vec2::new(0.0, 1.0)
         ));
         assert!((Angle::degrees(270.0).reduced().to_degrees() + 90.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn shortest_distance_flip_and_approx_match_robust() {
+        let d = Angle::shortest_distance(Angle::degrees(350.0), Angle::degrees(10.0));
+        assert!((d.to_degrees() - 20.0).abs() < 1e-3, "{d:?}");
+        let d = Angle::shortest_distance(Angle::degrees(10.0), Angle::degrees(350.0));
+        assert!((d.to_degrees() + 20.0).abs() < 1e-3, "{d:?}");
+        assert!((Angle::degrees(-90.0).flip_positive().to_degrees() - 270.0).abs() < 1e-3);
+        assert_eq!(Angle(1.0).flip_positive(), Angle(1.0));
+        assert!(Angle::degrees(-0.01).equals_approx(Angle::degrees(359.99), 0.001));
+        assert!(Angle::degrees(720.0).equals_approx(Angle::ZERO, 0.001));
+        assert!(Angle(0.0005).equals_approx(Angle::ZERO, 0.001));
+        assert!(!Angle(0.01).equals_approx(Angle::ZERO, 0.001));
     }
 
     #[test]

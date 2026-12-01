@@ -413,3 +413,85 @@ fn keys_follow_the_grid_axes_unless_relative_movement_is_off() {
         "{velocity}"
     );
 }
+
+#[test]
+fn input_axes_follow_a_new_grid_after_a_second_and_turn_smoothly() {
+    use astrocore_map::TransformWorldExt;
+    let mut world = World::new();
+    world.add_plugin(NetServerPlugin);
+    world.add_plugin(PhysicsPlugin::SERVER);
+    world.add_plugin(MovementServerPlugin);
+    setup(&mut world);
+    let (map, _) = world.create_map(true);
+    let floor =
+        || (0..10).flat_map(|x| (0..10).map(move |y| (TileCoord::new(x, y, 0), Tile::new(1))));
+    let station = world.create_grid(map);
+    world.set_tiles(station, floor());
+    let shuttle = world.create_grid(map);
+    world.set_tiles(shuttle, floor());
+    world
+        .set_coordinates(
+            shuttle,
+            EntityCoordinates::new(map, Vec2::new(40.0, 0.0)),
+            None,
+        )
+        .unwrap();
+    world
+        .set_local_rotation(shuttle, Angle::degrees(30.0))
+        .unwrap();
+    let mob = world
+        .spawn_attached("Mob", EntityCoordinates::new(station, Vec2::new(5.5, 5.5)))
+        .unwrap();
+    let angle = |world: &World| {
+        relative::get_parent_grid_angle(world, world.get::<InputMover>(mob).unwrap())
+    };
+    assert_eq!(
+        world.get::<InputMover>(mob).unwrap().relative_entity,
+        Some(station)
+    );
+    // Перешёл на шаттл: оси пока станции.
+    world
+        .set_coordinates(
+            mob,
+            EntityCoordinates::new(shuttle, Vec2::new(5.5, 5.5)),
+            None,
+        )
+        .unwrap();
+    world.run_tick();
+    assert_eq!(
+        world.get::<InputMover>(mob).unwrap().relative_entity,
+        Some(station)
+    );
+    assert!(angle(&world).equals_approx(Angle::ZERO, 0.001));
+    // Через секунду — оси шаттла, но вид не дёргается: итоговый угол прежний.
+    for _ in 0..31 {
+        world.run_tick();
+    }
+    let mover = world.get::<InputMover>(mob).unwrap().clone();
+    assert_eq!(mover.relative_entity, Some(shuttle));
+    assert_eq!(mover.target_relative_rotation, Angle::ZERO);
+    assert!(
+        angle(&world).to_degrees().rem_euclid(360.0) < 15.0,
+        "{:?}",
+        angle(&world)
+    );
+    // Затем плавно поворачивается к осям шаттла.
+    for _ in 0..90 {
+        world.run_tick();
+    }
+    let mover = world.get::<InputMover>(mob).unwrap();
+    assert_eq!(mover.relative_rotation, mover.target_relative_rotation);
+    assert!(
+        angle(&world).equals_approx(Angle::degrees(30.0), 0.001),
+        "{:?}",
+        angle(&world)
+    );
+    // Другая карта — всё сначала.
+    let (other, _) = world.create_map(true);
+    world
+        .set_coordinates(mob, EntityCoordinates::new(other, Vec2::ZERO), None)
+        .unwrap();
+    let mover = world.get::<InputMover>(mob).unwrap();
+    assert_eq!(mover.relative_entity, Some(other));
+    assert_eq!(mover.relative_rotation, Angle::ZERO);
+}

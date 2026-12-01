@@ -3,8 +3,10 @@
 //! Расчёт скорости — `SharedMoverController.HandleMobMovement` из
 //! `Content.Shared/Movement/Systems` SS14 @ 2f4a2aad: трение, затем разгон к желаемой
 //! скорости. Без гравитации (`GravityAffected.weightless`, его считает игра) — свои трение и
-//! разгон; разгоняться можно, только касаясь грида или твёрдой стены рядом. Передача
-//! управления и звуки шагов — задачи игры.
+//! разгон; разгоняться можно, только касаясь грида или твёрдой стены рядом.
+//! Ввод идёт по осям «своего» грида с добавочным поворотом, который плавно догоняет новый
+//! грид после перехода, — модуль [`relative`]. Передача управления и звуки шагов — задачи
+//! игры.
 //!
 //! Клиент каждый такт отправляет серверу кадр ввода с номером и сразу считает его у себя.
 //! Сервер обрабатывает по кадру за такт и сообщает номер последнего обработанного. Получив
@@ -16,9 +18,10 @@ use std::collections::{HashMap, VecDeque};
 
 use astrocore_console::{CVarDef, CVarFlags, ConfigWorldExt};
 use astrocore_ecs::{
-    EventWorldExt, GamePlugin, GameTime, GameWorldExt, Paused, PreUpdate, RegistryWorldExt, Update,
+    ComponentInit, EventWorldExt, GamePlugin, GameTime, GameWorldExt, Paused, PreUpdate,
+    RegistryWorldExt, Update,
 };
-use astrocore_map::{Map, MapWorldExt, Placement, Transform, TransformWorldExt};
+use astrocore_map::{EntParentChanged, Map, MapWorldExt, Placement, Transform, TransformWorldExt};
 use astrocore_math::{Angle, Box2, Vec2};
 use astrocore_net::{
     ClientNet, NetEvent, NetEventWorldExt, NetRegistryWorldExt, PlayerDisconnected, Session,
@@ -170,6 +173,18 @@ pub struct InputMover {
     /// SS14): направление ввода, умноженное на скорость. Ноль — ввода нет.
     #[serde(skip)]
     pub wish_dir: Vec2,
+    /// Грид или карта, по осям которых идёт ввод (`RelativeEntity`), — см. [`relative`].
+    #[serde(skip)]
+    pub relative_entity: Option<Entity>,
+    /// К какому добавочному повороту идёт ввод (`TargetRelativeRotation`).
+    #[serde(skip)]
+    pub target_relative_rotation: Angle,
+    /// Добавочный поворот сейчас (`RelativeRotation`).
+    #[serde(skip)]
+    pub relative_rotation: Angle,
+    /// Когда перейти на оси нового грида (`LerpTarget`), время игры.
+    #[serde(skip)]
+    pub lerp_target: std::time::Duration,
 }
 
 impl Default for InputMover {
@@ -178,6 +193,10 @@ impl Default for InputMover {
             held: MoveButtons::NONE,
             can_move: true,
             wish_dir: Vec2::ZERO,
+            relative_entity: None,
+            target_relative_rotation: Angle::ZERO,
+            relative_rotation: Angle::ZERO,
+            lerp_target: std::time::Duration::ZERO,
         }
     }
 }
@@ -294,6 +313,10 @@ fn is_around_collider(world: &World, entity: Entity, grab_range: f32) -> bool {
 
 /// Один такт движения сущности: скорость по удерживаемым клавишам и поворот по ходу.
 pub fn mover_step(world: &mut World, entity: Entity, dt: f32) {
+    if world.get::<InputMover>(entity).is_none() {
+        return;
+    }
+    relative::update(world, entity, dt);
     let Some(mover) = world.get::<InputMover>(entity) else {
         return;
     };
@@ -359,22 +382,20 @@ pub fn mover_step(world: &mut World, entity: Entity, dt: f32) {
             true,
         )
     };
-    // Скорость хранится в осях родителя (грида): движение по ним — относительное, как
-    // `AssertValidWish` SS14. Без него ввод идёт по осям карты и переводится в оси грида.
-    if !world.cvar(&RELATIVE_MOVEMENT)
-        && let Some(root) = world
-            .get::<Transform>(entity)
-            .and_then(|t| t.grid().or(t.map()))
-        && let Some(placement) = world.world_transform(root)
-    {
-        wish = Angle(-placement.rotation.0).rotate(wish);
-    }
-    // Желаемая скорость в осях карты — для конвейеров (`WishDir`).
-    let world_wish = world
+    // Ввод — по осям «своего» грида с добавочным поворотом (`AssertValidWish` SS14), без
+    // относительного движения — по осям карты; скорость хранится в осях родителя (грида).
+    let world_wish = if world.cvar(&RELATIVE_MOVEMENT) {
+        let mover = world.get::<InputMover>(entity).expect("проверено выше");
+        relative::get_parent_grid_angle(world, mover).rotate(wish)
+    } else {
+        wish
+    };
+    let root_rotation = world
         .get::<Transform>(entity)
         .and_then(|t| t.grid().or(t.map()))
         .and_then(|root| world.world_transform(root))
-        .map_or(wish, |placement| placement.rotation.rotate(wish));
+        .map_or(Angle::ZERO, |placement| placement.rotation);
+    wish = Angle(-root_rotation.0).rotate(world_wish);
     if let Some(mut mover) = world.get_mut::<InputMover>(entity)
         && mover.wish_dir != world_wish
     {
@@ -466,12 +487,14 @@ fn move_all(world: &mut World) {
     let movers: Vec<Entity> = world
         .query::<(Entity, &InputMover, &Physics, Has<Paused>)>()
         .iter(world)
-        // Стоящие без ввода сущности пропускаются: их большинство.
-        .filter(|(_, mover, body, paused)| {
+        // Стоящие без ввода сущности пропускаются: их большинство. Переход на оси нового
+        // грида доводится и без ввода.
+        .filter(|(entity, mover, body, paused)| {
             (!paused || body.ignore_paused)
                 && (mover.held != MoveButtons::NONE
                     || body.linear_velocity != Vec2::ZERO
-                    || mover.wish_dir != Vec2::ZERO)
+                    || mover.wish_dir != Vec2::ZERO
+                    || relative::pending(world, *entity, mover))
         })
         .map(|(entity, ..)| entity)
         .collect();
@@ -486,7 +509,7 @@ pub struct LocalInput {
     pub buttons: MoveButtons,
 }
 
-/// Положение и скорость по данным сервера.
+/// Положение, скорость и оси ввода по данным сервера.
 #[derive(Debug, Clone, Copy)]
 struct Authoritative {
     parent: Option<Entity>,
@@ -494,6 +517,16 @@ struct Authoritative {
     rotation: Angle,
     level: i16,
     velocity: Vec2,
+    relative: Relative,
+}
+
+/// Оси ввода (`relative`).
+#[derive(Debug, Clone, Copy)]
+struct Relative {
+    entity: Option<Entity>,
+    target_rotation: Angle,
+    rotation: Angle,
+    lerp_target: std::time::Duration,
 }
 
 /// Предсказание движения своего персонажа (клиент). Ресурс `World`.
@@ -523,6 +556,12 @@ fn capture(world: &World, entity: Entity) -> Option<Authoritative> {
         rotation: transform.local_rotation(),
         level: transform.level(),
         velocity: world.get::<Physics>(entity)?.linear_velocity,
+        relative: world.get::<InputMover>(entity).map(|mover| Relative {
+            entity: mover.relative_entity,
+            target_rotation: mover.target_relative_rotation,
+            rotation: mover.relative_rotation,
+            lerp_target: mover.lerp_target,
+        })?,
     })
 }
 
@@ -545,6 +584,12 @@ fn restore(world: &mut World, entity: Entity, state: Authoritative) {
     if let Some(mut body) = world.get_mut::<Physics>(entity) {
         body.linear_velocity = state.velocity;
         body.awake = true;
+    }
+    if let Some(mut mover) = world.get_mut::<InputMover>(entity) {
+        mover.relative_entity = state.relative.entity;
+        mover.target_relative_rotation = state.relative.target_rotation;
+        mover.relative_rotation = state.relative.rotation;
+        mover.lerp_target = state.relative.lerp_target;
     }
 }
 
@@ -607,7 +652,14 @@ fn register_shared(world: &mut World) {
     world.register_cvar(&AIR_FRICTION);
     world.register_cvar(&OFFGRID_FRICTION);
     world.register_cvar(&RELATIVE_MOVEMENT);
-    world.register_net_serde::<InputMover>();
+    world.register_net_component::<InputMover>();
+    world.subscribe::<InputMover, ComponentInit>(|world, entity, _| {
+        relative::on_init(world, entity);
+    });
+    world.subscribe::<InputMover, EntParentChanged>(|world, entity, event| {
+        let event = *event;
+        relative::on_parent_change(world, entity, &event);
+    });
     world.register_net_serde::<MovementSpeedModifier>();
     world.register_net_event::<MoveInput>();
     world.register_cvar(&TILE_FRICTION);
@@ -674,6 +726,8 @@ impl GamePlugin for MovementClientPlugin {
         world.add_game_systems(PreUpdate, predict.after(astrocore_net::client_receive));
     }
 }
+
+pub mod relative;
 
 #[cfg(test)]
 mod tests;
