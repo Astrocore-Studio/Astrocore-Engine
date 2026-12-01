@@ -113,7 +113,7 @@ struct LevelBounds {
 }
 
 /// Грид: чанки тайлов по этажам и сущности, привязанные к клеткам.
-#[derive(Component, Debug, Clone, Default)]
+#[derive(Component, Debug, Clone)]
 pub struct MapGrid {
     chunks: HashMap<ChunkPos, Chunk>,
     /// Этаж → число чанков и границы; `None` — границы надо пересчитать.
@@ -121,6 +121,20 @@ pub struct MapGrid {
     tile_count: u32,
     /// Опустевшие и удалённые чанки → тик удаления: клиенту нужно узнать, что чанка нет.
     emptied: HashMap<ChunkPos, GameTick>,
+    /// Может ли грид расколоться (`CanSplit`, ADR-0024 движка).
+    pub can_split: bool,
+}
+
+impl Default for MapGrid {
+    fn default() -> Self {
+        Self {
+            chunks: HashMap::new(),
+            levels: BTreeMap::new(),
+            tile_count: 0,
+            emptied: HashMap::new(),
+            can_split: true,
+        }
+    }
 }
 
 impl MapGrid {

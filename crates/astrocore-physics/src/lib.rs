@@ -12,8 +12,10 @@ mod grid;
 mod joint;
 mod ray;
 mod shapes;
+mod split;
 mod world;
 
+use astrocore_console::ConfigWorldExt;
 use astrocore_ecs::{
     ComponentShutdown, ComponentStartup, EntityTerminating, EventWorldExt, GamePlugin,
     GameWorldExt, PostUpdate, RegistryWorldExt,
@@ -22,6 +24,7 @@ use astrocore_map::{AnchorStateChanged, MapGrid, MoveEvent, TileChanged};
 use astrocore_math::Vec2;
 use astrocore_net::NetRegistryWorldExt;
 use bevy_ecs::change_detection::DetectChangesMut;
+use bevy_ecs::schedule::IntoScheduleConfigs;
 use bevy_ecs::world::World;
 
 pub use body::{
@@ -35,6 +38,7 @@ pub use joint::{
 };
 pub use ray::{DistanceWorldExt, Ray, RayHit, RayWorldExt, shape_distance};
 pub use shapes::{Manifold, Pose, Shape, WorldShape, collide};
+pub use split::{GRID_SPLITTING, GridSplit, PostGridSplit, check_splits};
 pub use world::{
     Broadphase, EndCollide, GRID_FIXTURE, LINEAR_SLOP, PhysicsSleep, PhysicsWorldExt,
     PreventCollide, SLEEP_SPEED, StartCollide, TIME_TO_SLEEP, step_physics,
@@ -113,7 +117,20 @@ impl GamePlugin for PhysicsPlugin {
             },
         );
         if self.simulate {
-            world.add_game_systems(PostUpdate, world::physics_system);
+            // Раскол гридов (ADR-0024) — на сервере, до шага физики.
+            world.register_cvar(&split::GRID_SPLITTING);
+            world.init_resource::<split::SplitQueue>();
+            world.subscribe::<MapGrid, TileChanged>(|world, entity, event| {
+                let event = event.clone();
+                split::on_tile_changed(world, entity, &event);
+            });
+            world.subscribe::<MapGrid, EntityTerminating>(|world, entity, _| {
+                split::forget(world, entity);
+            });
+            world.add_game_systems(
+                PostUpdate,
+                (split::split_system, world::physics_system).chain(),
+            );
         }
     }
 }

@@ -642,6 +642,7 @@ dependencies = [
 name = "astrocore-physics"
 version = "0.1.0"
 dependencies = [
+ "astrocore-console",
  "astrocore-data",
  "astrocore-ecs",
  "astrocore-map",

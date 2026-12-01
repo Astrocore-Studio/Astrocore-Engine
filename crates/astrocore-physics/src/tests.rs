@@ -944,3 +944,133 @@ fn grid_contacts_report_world_point_and_normal() {
     assert_eq!(theirs.1, ours.1);
     assert!((theirs.2 + ours.2).length() < 1e-5);
 }
+
+#[derive(bevy_ecs::resource::Resource, Default)]
+struct Splits(Vec<(Entity, Vec<Entity>)>, Vec<(Entity, Entity)>);
+
+/// Полоса 6×1 на карте (динамический грид без затухания), события раскола пишутся.
+fn strip(scene: &mut Scene, width: i32, height: i32) -> Entity {
+    let ship = shuttle(scene, Vec2::new(40.0, 0.0));
+    let tiles: Vec<(TileCoord, Tile)> = scene
+        .world
+        .get::<MapGrid>(ship)
+        .unwrap()
+        .tiles_on_level(0)
+        .map(|(tile, _)| (tile, Tile::EMPTY))
+        .collect();
+    scene.world.set_tiles(ship, tiles);
+    scene.world.set_tiles(
+        ship,
+        (0..width).flat_map(|x| (0..height).map(move |y| (TileCoord::new(x, y, 0), Tile::new(1)))),
+    );
+    // Как игра: новый грид — динамическое тело.
+    scene
+        .world
+        .subscribe::<MapGrid, astrocore_ecs::ComponentStartup>(|world, grid, _| {
+            world.entity_mut(grid).insert(Physics {
+                body_type: BodyType::Dynamic,
+                fixed_rotation: false,
+                linear_damping: 0.0,
+                angular_damping: 0.0,
+                ..Physics::default()
+            });
+        });
+    scene.world.init_resource::<Splits>();
+    scene
+        .world
+        .subscribe_broadcast::<GridSplit>(|world, event| {
+            let entry = (event.grid, event.new_grids.clone());
+            world.resource_mut::<Splits>().0.push(entry);
+        });
+    scene
+        .world
+        .subscribe_broadcast::<PostGridSplit>(|world, event| {
+            let entry = (event.old_grid, event.grid);
+            world.resource_mut::<Splits>().1.push(entry);
+        });
+    scene.run(1);
+    scene.world.resource_mut::<Splits>().0.clear();
+    ship
+}
+
+#[test]
+fn a_cut_strip_splits_off_its_smaller_part_with_everything_on_it() {
+    let mut scene = Scene::new();
+    let ship = strip(&mut scene, 6, 1);
+    let wall = scene
+        .world
+        .spawn_attached("Wall", EntityCoordinates::new(ship, Vec2::new(5.5, 0.5)))
+        .unwrap();
+    let crate_ = scene
+        .world
+        .spawn_attached("Crate", EntityCoordinates::new(ship, Vec2::new(4.5, 0.5)))
+        .unwrap();
+    let stays = scene
+        .world
+        .spawn_attached("Crate", EntityCoordinates::new(ship, Vec2::new(1.5, 0.5)))
+        .unwrap();
+    scene.world.set_linear_velocity(ship, Vec2::new(1.0, 0.0));
+    let before = scene.world.world_transform(crate_).unwrap().position;
+    // Пробоина в клетке 3: слева три клетки, справа две.
+    scene
+        .world
+        .set_tile(ship, TileCoord::new(3, 0, 0), Tile::EMPTY);
+    scene.run(1);
+    let splits = scene.world.resource::<Splits>().0.clone();
+    assert_eq!(splits.len(), 1);
+    let (old, new_grids) = &splits[0];
+    assert_eq!(*old, ship);
+    assert_eq!(new_grids.len(), 1);
+    let piece = new_grids[0];
+    assert_eq!(scene.world.resource::<Splits>().1, [(ship, piece)]);
+    // Старый грид — большая часть, новый — меньшая; начало нового — у середины тайлов.
+    assert_eq!(scene.world.get::<MapGrid>(ship).unwrap().tile_count(), 3);
+    let grid = scene.world.get::<MapGrid>(piece).unwrap();
+    assert_eq!(grid.tile_count(), 2);
+    assert!(!grid.tile(TileCoord::new(-1, 0, 0)).is_empty());
+    assert!(!grid.tile(TileCoord::new(0, 0, 0)).is_empty());
+    // Стена закреплена на той же клетке мира, ящик стоит там же; скорость — как у старого.
+    assert_eq!(scene.world.parent(wall), Some(piece));
+    let wall_transform = scene.world.get::<Transform>(wall).unwrap();
+    assert!(wall_transform.anchored());
+    assert_eq!(wall_transform.local_position(), Vec2::new(0.5, 0.5));
+    assert_eq!(scene.world.parent(crate_), Some(piece));
+    let after = scene.world.world_transform(crate_).unwrap().position;
+    assert!(
+        after.distance(before + Vec2::new(1.0 / 30.0, 0.0)) < 1e-3,
+        "{before} {after}"
+    );
+    assert_eq!(scene.world.parent(stays), Some(ship));
+    assert_eq!(
+        scene.world.get::<Physics>(piece).map(|b| b.linear_velocity),
+        Some(Vec2::new(1.0, 0.0))
+    );
+}
+
+#[test]
+fn holes_that_keep_tiles_connected_split_nothing() {
+    let mut scene = Scene::new();
+    let ship = strip(&mut scene, 6, 2);
+    scene
+        .world
+        .set_tile(ship, TileCoord::new(3, 0, 0), Tile::EMPTY);
+    scene.run(1);
+    assert!(scene.world.resource::<Splits>().0.is_empty());
+    // Этажи над друг другом связаны: верхний этаж держит распиленный нижний.
+    scene.world.set_tiles(
+        ship,
+        (0..6).map(|x| (TileCoord::new(x, 0, 1), Tile::new(1))),
+    );
+    scene
+        .world
+        .set_tile(ship, TileCoord::new(3, 1, 0), Tile::EMPTY);
+    scene.run(1);
+    assert!(scene.world.resource::<Splits>().0.is_empty());
+    // Без раскола по настройке — ничего.
+    scene.world.set_cvar(&GRID_SPLITTING, false).unwrap();
+    scene
+        .world
+        .set_tiles(ship, (0..6).map(|x| (TileCoord::new(x, 0, 1), Tile::EMPTY)));
+    scene.run(1);
+    assert!(scene.world.resource::<Splits>().0.is_empty());
+}
