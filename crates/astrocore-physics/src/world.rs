@@ -651,40 +651,90 @@ fn admit(world: &mut World, pair: Pair) -> bool {
     prevented
 }
 
-/// Положение тела сочленения: активное — из расчёта, иное — из мира, неподвижное.
+/// Тело сочленения в шаге: активное — из расчёта, иное — из мира, неподвижное.
+struct JointBody {
+    index: Option<usize>,
+    root: Entity,
+    z: i16,
+    pose: Pose,
+    center: Vec2,
+    velocity: Vec2,
+    angular: f32,
+    inv_mass: f32,
+    inv_inertia: f32,
+}
+
 fn joint_body(
     world: &World,
     bodies: &[Active],
     index_of: &HashMap<Entity, usize>,
     entity: Entity,
-) -> Option<(Option<usize>, Entity, i16, Pose, Vec2, f32)> {
+) -> Option<JointBody> {
     match index_of.get(&entity) {
         Some(&index) => {
             let body = &bodies[index];
-            let inv = if body.body_type == BodyType::Dynamic {
-                body.inv_mass
-            } else {
-                0.0
-            };
-            Some((
-                Some(index),
-                body.root,
-                body.z,
-                body.pose(),
-                body.velocity,
-                inv,
-            ))
+            let dynamic = body.body_type == BodyType::Dynamic;
+            Some(JointBody {
+                index: Some(index),
+                root: body.root,
+                z: body.z,
+                pose: body.pose(),
+                center: body.center(),
+                velocity: body.velocity,
+                angular: body.angular,
+                inv_mass: if dynamic { body.inv_mass } else { 0.0 },
+                inv_inertia: if dynamic && !body.fixed_rotation {
+                    body.inv_inertia
+                } else {
+                    0.0
+                },
+            })
         }
         None => {
             let (root, z, pose) = placement(world, entity)?;
-            Some((None, root, z, pose, Vec2::ZERO, 0.0))
+            let local_center = world
+                .get::<Physics>(entity)
+                .map_or(Vec2::ZERO, |body| body.local_center);
+            Some(JointBody {
+                index: None,
+                root,
+                z,
+                pose,
+                center: pose.point(local_center),
+                velocity: Vec2::ZERO,
+                angular: 0.0,
+                inv_mass: 0.0,
+                inv_inertia: 0.0,
+            })
         }
     }
 }
 
-/// Дистанционные сочленения (`DistanceJoint.SolvePositionConstraints` и
-/// `SolveVelocityConstraints` Box2D, без вращения): вышедшие за пределы тела
-/// возвращаются, скорость вдоль сочленения гасится; при жёсткости — пружина.
+/// Скорость, поперечная радиусу: `ω × r`.
+fn cross_scalar(angular: f32, r: Vec2) -> Vec2 {
+    Vec2::new(-angular * r.y, angular * r.x)
+}
+
+/// Угол в пределах (−π, π].
+fn wrap_angle(angle: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let wrapped = (angle + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
+    if wrapped <= -std::f32::consts::PI {
+        wrapped + tau
+    } else {
+        wrapped
+    }
+}
+
+/// Повернуть активное тело вокруг центра масс.
+fn rotate_about_center(body: &mut Active, delta: f32) {
+    let center = body.center();
+    body.rotation = body.rotation + Angle(delta);
+    body.position = center - body.rotation.rotate(body.local_center);
+}
+
+/// Сочленения за подшаг (`SolvePositionConstraints` и `SolveVelocityConstraints` Box2D,
+/// одна итерация без накопленного импульса).
 fn solve_joints(
     world: &World,
     joints: &[crate::joint::Joint],
@@ -693,67 +743,149 @@ fn solve_joints(
     step: f32,
 ) {
     for joint in joints {
-        let Some(distance) = joint.distance() else {
-            continue;
-        };
         let (Some(a), Some(b)) = (
             joint_body(world, bodies, index_of, joint.body_a),
             joint_body(world, bodies, index_of, joint.body_b),
         ) else {
             continue;
         };
-        let (a_index, a_root, a_z, a_pose, a_velocity, inv_a) = a;
-        let (b_index, b_root, b_z, b_pose, b_velocity, inv_b) = b;
-        if a_root != b_root || a_z != b_z {
+        if a.root != b.root || a.z != b.z {
             continue;
         }
-        let total = inv_a + inv_b;
-        if total <= 0.0 {
-            continue;
+        match &joint.kind {
+            crate::joint::JointKind::Distance(distance) => {
+                solve_distance(joint, distance, &a, &b, bodies, step);
+            }
+            crate::joint::JointKind::Weld(weld) => {
+                solve_weld(joint, weld, &a, &b, bodies, step);
+            }
         }
-        let point_a = a_pose.point(joint.anchor_a);
-        let point_b = b_pose.point(joint.anchor_b);
+    }
+}
+
+/// Дистанционное сочленение (без вращения): вышедшие за пределы тела возвращаются,
+/// скорость вдоль сочленения гасится; при жёсткости — пружина.
+fn solve_distance(
+    joint: &crate::joint::Joint,
+    distance: &crate::joint::DistanceJoint,
+    a: &JointBody,
+    b: &JointBody,
+    bodies: &mut [Active],
+    step: f32,
+) {
+    let total = a.inv_mass + b.inv_mass;
+    if total <= 0.0 {
+        return;
+    }
+    let point_a = a.pose.point(joint.anchor_a);
+    let point_b = b.pose.point(joint.anchor_b);
+    let delta = point_b - point_a;
+    let length = delta.length();
+    if length <= f32::EPSILON {
+        return;
+    }
+    let axis = delta / length;
+    let approach = (b.velocity - a.velocity).dot(axis);
+    let (correction, impulse) = if distance.stiffness > 0.0 {
+        let force = distance.stiffness * (length - distance.length) + distance.damping * approach;
+        (0.0, -force * step)
+    } else if length > distance.max_length {
+        (
+            length - distance.max_length,
+            if approach > 0.0 {
+                -approach / total
+            } else {
+                0.0
+            },
+        )
+    } else if length < distance.min_length {
+        (
+            length - distance.min_length,
+            if approach < 0.0 {
+                -approach / total
+            } else {
+                0.0
+            },
+        )
+    } else {
+        return;
+    };
+    if let Some(index) = a.index {
+        let body = &mut bodies[index];
+        body.position += axis * correction * (a.inv_mass / total);
+        body.velocity -= axis * impulse * a.inv_mass;
+    }
+    if let Some(index) = b.index {
+        let body = &mut bodies[index];
+        body.position -= axis * correction * (b.inv_mass / total);
+        body.velocity += axis * impulse * b.inv_mass;
+    }
+}
+
+/// Сварное сочленение (`WeldJoint` Box2D 2.4): точки крепления сводятся и их
+/// относительная скорость гасится; угол — жёстко или мягкой пружиной
+/// (`gamma = 1 / (h (d + h k))`, `bias = C h k gamma`).
+fn solve_weld(
+    joint: &crate::joint::Joint,
+    weld: &crate::joint::WeldJoint,
+    a: &JointBody,
+    b: &JointBody,
+    bodies: &mut [Active],
+    step: f32,
+) {
+    // Точка крепления.
+    let total = a.inv_mass + b.inv_mass;
+    if total > 0.0 {
+        let point_a = a.pose.point(joint.anchor_a);
+        let point_b = b.pose.point(joint.anchor_b);
+        let velocity_a = a.velocity + cross_scalar(a.angular, point_a - a.center);
+        let velocity_b = b.velocity + cross_scalar(b.angular, point_b - b.center);
+        let impulse = -(velocity_b - velocity_a) / total;
         let delta = point_b - point_a;
-        let length = delta.length();
-        if length <= f32::EPSILON {
-            continue;
+        if let Some(index) = a.index {
+            let body = &mut bodies[index];
+            body.velocity -= impulse * a.inv_mass;
+            body.position += delta * (a.inv_mass / total);
         }
-        let axis = delta / length;
-        let approach = (b_velocity - a_velocity).dot(axis);
-        let (correction, impulse) = if distance.stiffness > 0.0 {
-            let force =
-                distance.stiffness * (length - distance.length) + distance.damping * approach;
-            (0.0, -force * step)
-        } else if length > distance.max_length {
-            (
-                length - distance.max_length,
-                if approach > 0.0 {
-                    -approach / total
-                } else {
-                    0.0
-                },
-            )
-        } else if length < distance.min_length {
-            (
-                length - distance.min_length,
-                if approach < 0.0 {
-                    -approach / total
-                } else {
-                    0.0
-                },
-            )
+        if let Some(index) = b.index {
+            let body = &mut bodies[index];
+            body.velocity += impulse * b.inv_mass;
+            body.position -= delta * (b.inv_mass / total);
+        }
+    }
+    // Угол.
+    let total_inertia = a.inv_inertia + b.inv_inertia;
+    if total_inertia <= 0.0 {
+        return;
+    }
+    let error = wrap_angle(b.pose.rotation.0 - a.pose.rotation.0 - weld.reference_angle);
+    let relative = b.angular - a.angular;
+    if weld.stiffness > 0.0 {
+        let gamma_inv = step * (weld.damping + step * weld.stiffness);
+        let (gamma, bias) = if gamma_inv > 0.0 {
+            let gamma = 1.0 / gamma_inv;
+            (gamma, error * step * weld.stiffness * gamma)
         } else {
-            continue;
+            (0.0, 0.0)
         };
-        if let Some(index) = a_index {
-            let body = &mut bodies[index];
-            body.position += axis * correction * (inv_a / total);
-            body.velocity -= axis * impulse * inv_a;
+        let impulse = -(relative + bias) / (total_inertia + gamma);
+        if let Some(index) = a.index {
+            bodies[index].angular -= impulse * a.inv_inertia;
         }
-        if let Some(index) = b_index {
+        if let Some(index) = b.index {
+            bodies[index].angular += impulse * b.inv_inertia;
+        }
+    } else {
+        let impulse = -relative / total_inertia;
+        if let Some(index) = a.index {
             let body = &mut bodies[index];
-            body.position -= axis * correction * (inv_b / total);
-            body.velocity += axis * impulse * inv_b;
+            body.angular -= impulse * a.inv_inertia;
+            rotate_about_center(body, error * a.inv_inertia / total_inertia);
+        }
+        if let Some(index) = b.index {
+            let body = &mut bodies[index];
+            body.angular += impulse * b.inv_inertia;
+            rotate_about_center(body, -error * b.inv_inertia / total_inertia);
         }
     }
 }

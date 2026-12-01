@@ -2,8 +2,10 @@
 //! события касаний и шаг симуляции для вида сверху.
 //!
 //! Что перенесено упрощённо: столкновения решаются расталкиванием и гашением сближающей
-//! скорости; из сочленений — только дистанционное, без вращения тел. Тела сталкиваются
-//! внутри одного грида или космоса карты и одного этажа.
+//! скорости; из сочленений — дистанционное (без вращения тел) и сварное (точка крепления —
+//! без учёта вращения в эффективной массе, угол — жёстко или мягкой пружиной), одна
+//! итерация за подшаг без накопления импульса. Тела сталкиваются внутри одного грида или
+//! космоса карты и одного этажа.
 
 mod body;
 mod grid;
@@ -27,7 +29,10 @@ pub use body::{
     register_collision_group,
 };
 pub use grid::GridPhysics;
-pub use joint::{DistanceJoint, Joint, JointAdded, JointKind, JointRemoved, JointWorldExt, Joints};
+pub use joint::{
+    DistanceJoint, Joint, JointAdded, JointKind, JointRemoved, JointWorldExt, Joints, WeldJoint,
+    linear_stiffness,
+};
 pub use ray::{DistanceWorldExt, Ray, RayHit, RayWorldExt, shape_distance};
 pub use shapes::{Manifold, Pose, Shape, WorldShape, collide};
 pub use world::{

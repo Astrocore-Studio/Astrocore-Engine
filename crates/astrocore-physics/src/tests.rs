@@ -787,3 +787,98 @@ fn grids_collide_with_grids_and_raise_contacts() {
     assert!(b.x > 45.0);
     assert!(!scene.world.resource::<Log>().0.is_empty());
 }
+
+#[test]
+fn linear_stiffness_follows_box2d() {
+    let (stiffness, damping) = crate::linear_stiffness(2.0, 0.7, 100.0, 100.0);
+    let omega = 4.0 * std::f32::consts::PI;
+    assert!((stiffness - 50.0 * omega * omega).abs() < 1e-2);
+    assert!((damping - 2.0 * 50.0 * 0.7 * omega).abs() < 1e-3);
+    // Неподвижное второе тело: берётся масса первого.
+    let (stiffness, _) = crate::linear_stiffness(2.0, 0.7, 100.0, 0.0);
+    assert!((stiffness - 100.0 * omega * omega).abs() < 1e-2);
+}
+
+#[test]
+fn weld_joint_moves_two_grids_as_one() {
+    let mut scene = Scene::new();
+    // Второй шаттл вплотную справа: крепление на общей грани.
+    let left = shuttle(&mut scene, Vec2::new(40.0, 0.0));
+    let right = shuttle(&mut scene, Vec2::new(42.0, 0.0));
+    let joint = scene
+        .world
+        .create_weld_joint(
+            left,
+            right,
+            Vec2::new(2.0, 1.0),
+            Vec2::new(0.0, 1.0),
+            "dock",
+        )
+        .unwrap();
+    assert_eq!(joint.weld().unwrap().reference_angle, 0.0);
+    assert!(!joint.collide_connected);
+    assert_eq!(
+        scene
+            .world
+            .get_or_create_weld_joint(left, right, "dock")
+            .unwrap(),
+        joint
+    );
+    // Толкаем левый — правый едет вместе, зазор не растёт.
+    scene.world.set_linear_velocity(left, Vec2::new(2.0, 1.0));
+    scene.run(30);
+    let position =
+        |scene: &Scene, grid| scene.world.get::<Transform>(grid).unwrap().local_position();
+    let (a, b) = (position(&scene, left), position(&scene, right));
+    assert!(a.x > 40.5, "{a:?}");
+    assert!((b - a - Vec2::new(2.0, 0.0)).length() < 0.05, "{a:?} {b:?}");
+    // Закрученный левый крутит и правый, угол между ними держится.
+    scene.world.set_linear_velocity(left, Vec2::ZERO);
+    scene.world.set_linear_velocity(right, Vec2::ZERO);
+    scene.world.set_angular_velocity(left, 1.0);
+    scene.run(30);
+    let rotation = |scene: &Scene, grid| {
+        scene
+            .world
+            .get::<Transform>(grid)
+            .unwrap()
+            .local_rotation()
+            .0
+    };
+    let (ra, rb) = (rotation(&scene, left), rotation(&scene, right));
+    assert!(ra.abs() > 0.1, "{ra}");
+    assert!((ra - rb).abs() < 0.02, "{ra} {rb}");
+    let point = |scene: &Scene, grid, local: Vec2| {
+        let transform = scene.world.get::<Transform>(grid).unwrap();
+        transform.local_position() + transform.local_rotation().rotate(local)
+    };
+    let gap = point(&scene, left, Vec2::new(2.0, 1.0)) - point(&scene, right, Vec2::new(0.0, 1.0));
+    assert!(gap.length() < 0.05, "{gap:?}");
+    // Мягкий угол: пружина возвращает к опорному.
+    scene.world.edit_joint(left, "dock", |joint| {
+        let weld = joint.weld_mut().unwrap();
+        weld.stiffness = 1000.0;
+        weld.damping = 100.0;
+    });
+    assert_eq!(
+        scene
+            .world
+            .joint(right, "dock")
+            .unwrap()
+            .weld()
+            .unwrap()
+            .stiffness,
+        1000.0
+    );
+    scene.world.set_angular_velocity(left, 0.0);
+    scene.world.set_angular_velocity(right, 0.0);
+    scene.world.set_angular_velocity(right, 0.5);
+    scene.run(5);
+    let bent = (rotation(&scene, right) - rotation(&scene, left)).abs();
+    assert!(bent > 0.01, "{bent}");
+    scene.run(90);
+    let settled = (rotation(&scene, right) - rotation(&scene, left)).abs();
+    assert!(settled < bent / 2.0, "{bent} {settled}");
+    assert!(scene.world.remove_joint(right, "dock"));
+    assert!(scene.world.joint(left, "dock").is_none());
+}

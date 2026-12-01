@@ -1,8 +1,11 @@
 //! Сочленения тел (`Robust.Shared/Physics/Dynamics/Joints`, `SharedJointSystem` @ 1afd692).
-//! Перенесено дистанционное сочленение (`DistanceJoint`): тела держатся на расстоянии между
-//! наименьшей и наибольшей длиной, при нулевой жёсткости — как на верёвке. Сочленение
-//! хранится в компоненте [`Joints`] обоих тел; двигаются им только свободные (`Dynamic`)
-//! тела, как в Box2D.
+//! Перенесены дистанционное сочленение (`DistanceJoint`): тела держатся на расстоянии между
+//! наименьшей и наибольшей длиной, при нулевой жёсткости — как на верёвке; и сварное
+//! (`WeldJoint`): точки крепления совпадают, угол между телами держится у опорного —
+//! жёстко или, при жёсткости, мягкой пружиной (как в Box2D 2.4); жёсткость и затухание
+//! по частоте и доле затухания — `linear_stiffness` (`SharedJointSystem.LinearStiffness`).
+//! Сочленение хранится в компоненте [`Joints`] обоих тел; двигаются им только свободные
+//! (`Dynamic`) тела, как в Box2D.
 
 use std::collections::BTreeMap;
 
@@ -25,10 +28,40 @@ pub struct DistanceJoint {
     pub damping: f32,
 }
 
+/// Сварное сочленение (`WeldJoint`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeldJoint {
+    /// Угол тела B минус угол тела A, который держит сочленение.
+    pub reference_angle: f32,
+    /// Угловая жёсткость; ноль — угол держится жёстко.
+    pub stiffness: f32,
+    pub damping: f32,
+}
+
 /// Вид сочленения.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JointKind {
     Distance(DistanceJoint),
+    Weld(WeldJoint),
+}
+
+/// Жёсткость и затухание пружины по частоте (Гц) и доле затухания для двух масс
+/// (`SharedJointSystem.LinearStiffness`, `b2LinearStiffness`).
+pub fn linear_stiffness(
+    frequency: f32,
+    damping_ratio: f32,
+    mass_a: f32,
+    mass_b: f32,
+) -> (f32, f32) {
+    let mass = if mass_a > 0.0 && mass_b > 0.0 {
+        mass_a * mass_b / (mass_a + mass_b)
+    } else if mass_a > 0.0 {
+        mass_a
+    } else {
+        mass_b
+    };
+    let omega = 2.0 * std::f32::consts::PI * frequency;
+    (mass * omega * omega, 2.0 * mass * damping_ratio * omega)
 }
 
 /// Сочленение двух тел (`Joint`).
@@ -58,12 +91,28 @@ impl Joint {
     pub fn distance(&self) -> Option<&DistanceJoint> {
         match &self.kind {
             JointKind::Distance(joint) => Some(joint),
+            JointKind::Weld(_) => None,
         }
     }
 
     pub fn distance_mut(&mut self) -> Option<&mut DistanceJoint> {
         match &mut self.kind {
             JointKind::Distance(joint) => Some(joint),
+            JointKind::Weld(_) => None,
+        }
+    }
+
+    pub fn weld(&self) -> Option<&WeldJoint> {
+        match &self.kind {
+            JointKind::Weld(joint) => Some(joint),
+            JointKind::Distance(_) => None,
+        }
+    }
+
+    pub fn weld_mut(&mut self) -> Option<&mut WeldJoint> {
+        match &mut self.kind {
+            JointKind::Weld(joint) => Some(joint),
+            JointKind::Distance(_) => None,
         }
     }
 }
@@ -98,6 +147,25 @@ pub trait JointWorldExt {
         body_b: Entity,
         anchor_a: Vec2,
         anchor_b: Vec2,
+        id: &str,
+    ) -> Option<Joint>;
+    /// Сварное сочленение (`CreateWeldJoint`): опорный угол — нынешняя разница углов тел,
+    /// без жёсткости, соединённые тела не сталкиваются. Сочленение с тем же именем
+    /// заменяется.
+    fn create_weld_joint(
+        &mut self,
+        body_a: Entity,
+        body_b: Entity,
+        anchor_a: Vec2,
+        anchor_b: Vec2,
+        id: &str,
+    ) -> Option<Joint>;
+    /// Сварное сочленение с этим именем у тела A или новое с точками крепления в началах
+    /// тел (`GetOrCreateWeldJoint`).
+    fn get_or_create_weld_joint(
+        &mut self,
+        body_a: Entity,
+        body_b: Entity,
         id: &str,
     ) -> Option<Joint>;
     /// Сочленение тела по имени.
@@ -146,23 +214,52 @@ impl JointWorldExt for World {
                 damping: 0.0,
             }),
         };
-        for entity in [body_a, body_b] {
-            self.ensure_comp::<Joints>(entity);
-            if let Some(mut joints) = self.get_mut::<Joints>(entity) {
-                joints.joints.insert(id.to_owned(), joint.clone());
-            }
+        add_joint(self, joint)
+    }
+
+    fn create_weld_joint(
+        &mut self,
+        body_a: Entity,
+        body_b: Entity,
+        anchor_a: Vec2,
+        anchor_b: Vec2,
+        id: &str,
+    ) -> Option<Joint> {
+        if body_a == body_b {
+            return None;
         }
-        for (entity, other) in [(body_a, body_b), (body_b, body_a)] {
-            self.raise(
-                entity,
-                &mut JointAdded {
-                    joint: joint.clone(),
-                    other,
-                },
-            );
+        let rotation_a = self.world_transform(body_a)?.rotation;
+        let rotation_b = self.world_transform(body_b)?.rotation;
+        self.remove_joint(body_a, id);
+        let joint = Joint {
+            id: id.to_owned(),
+            body_a,
+            body_b,
+            anchor_a,
+            anchor_b,
+            collide_connected: false,
+            kind: JointKind::Weld(WeldJoint {
+                reference_angle: rotation_b.0 - rotation_a.0,
+                stiffness: 0.0,
+                damping: 0.0,
+            }),
+        };
+        add_joint(self, joint)
+    }
+
+    fn get_or_create_weld_joint(
+        &mut self,
+        body_a: Entity,
+        body_b: Entity,
+        id: &str,
+    ) -> Option<Joint> {
+        if let Some(joint) = self
+            .joint(body_a, id)
+            .filter(|joint| joint.weld().is_some())
+        {
+            return Some(joint.clone());
         }
-        self.wake_bodies(&[body_a, body_b]);
-        Some(joint)
+        self.create_weld_joint(body_a, body_b, Vec2::ZERO, Vec2::ZERO, id)
     }
 
     fn joint(&self, entity: Entity, id: &str) -> Option<&Joint> {
@@ -214,6 +311,28 @@ impl JointWorldExt for World {
             self.remove_joint(entity, &id);
         }
     }
+}
+
+/// Записать сочленение обоим телам, поднять `JointAdded`, разбудить тела.
+fn add_joint(world: &mut World, joint: Joint) -> Option<Joint> {
+    let (body_a, body_b) = (joint.body_a, joint.body_b);
+    for entity in [body_a, body_b] {
+        world.ensure_comp::<Joints>(entity);
+        if let Some(mut joints) = world.get_mut::<Joints>(entity) {
+            joints.joints.insert(joint.id.clone(), joint.clone());
+        }
+    }
+    for (entity, other) in [(body_a, body_b), (body_b, body_a)] {
+        world.raise(
+            entity,
+            &mut JointAdded {
+                joint: joint.clone(),
+                other,
+            },
+        );
+    }
+    world.wake_bodies(&[body_a, body_b]);
+    Some(joint)
 }
 
 trait WakeBodies {
