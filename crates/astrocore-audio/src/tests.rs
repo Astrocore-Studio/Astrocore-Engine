@@ -244,3 +244,58 @@ fn local_streams_can_be_stopped_before_and_after_they_start() {
     assert_eq!(queue[0].stream, Some(second));
     assert_eq!(world.resource::<SoundStreams>().stopped, vec![first]);
 }
+
+/// Страница Ogg с одним сегментом тела (тела до 255 байт).
+fn ogg_page(granule: i64, serial: u32, body: &[u8]) -> Vec<u8> {
+    let mut page = b"OggS".to_vec();
+    page.extend_from_slice(&[0, 0]);
+    page.extend_from_slice(&granule.to_le_bytes());
+    page.extend_from_slice(&serial.to_le_bytes());
+    page.extend_from_slice(&[0; 8]);
+    page.push(1);
+    page.push(body.len() as u8);
+    page.extend_from_slice(body);
+    page
+}
+
+fn vorbis_file(rate: u32, last_sample: i64) -> Vec<u8> {
+    let mut header = vec![1];
+    header.extend_from_slice(b"vorbis");
+    header.extend_from_slice(&0u32.to_le_bytes());
+    header.push(2);
+    header.extend_from_slice(&rate.to_le_bytes());
+    header.extend_from_slice(&[0; 14]);
+    let mut file = ogg_page(0, 7, &header);
+    file.extend(ogg_page(last_sample / 2, 7, b"audio"));
+    // Чужой поток и страница без конца пакета (позиция -1) не считаются.
+    file.extend(ogg_page(last_sample * 10, 8, b"other"));
+    file.extend(ogg_page(last_sample, 7, b"audio"));
+    file.extend(ogg_page(-1, 7, b"tail"));
+    file
+}
+
+#[test]
+fn ogg_vorbis_length_is_last_sample_over_rate() {
+    let length = ogg_vorbis_length(&vorbis_file(44_100, 44_100 * 90)).unwrap();
+    assert_eq!(length, std::time::Duration::from_secs(90));
+    assert_eq!(ogg_vorbis_length(b"RIFF....WAVE"), None);
+    assert_eq!(ogg_vorbis_length(&ogg_page(0, 1, b"\x01opus")), None);
+}
+
+#[test]
+fn audio_length_reads_resources_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("Audio")).unwrap();
+    let file = dir.path().join("Audio/song.ogg");
+    std::fs::write(&file, vorbis_file(48_000, 48_000 * 3)).unwrap();
+    let mut world = World::new();
+    let mut resources = astrocore_resources::Resources::default();
+    resources.mount(dir.path());
+    world.insert_resource(resources);
+    let three = Some(std::time::Duration::from_secs(3));
+    assert_eq!(audio_length(&mut world, "Audio/song.ogg"), three);
+    // Длина запомнена: файл больше не читается.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(audio_length(&mut world, "Audio/song.ogg"), three);
+    assert_eq!(audio_length(&mut world, "Audio/missing.ogg"), None);
+}

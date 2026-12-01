@@ -12,12 +12,14 @@ astrocore-map.workspace = true
 astrocore-math.workspace = true
 astrocore-net.workspace = true
 astrocore-prototypes.workspace = true
+astrocore-resources.workspace = true
 bevy_ecs.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
 postcard.workspace = true
 astrocore-data.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

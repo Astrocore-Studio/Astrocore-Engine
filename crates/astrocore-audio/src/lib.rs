@@ -19,6 +19,10 @@ use bevy_ecs::world::World;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 
+mod length;
+
+pub use length::{audio_length, ogg_vorbis_length};
+
 /// Дальность звука по умолчанию в тайлах (`SharedAudioSystem.DefaultSoundRange`).
 pub const DEFAULT_SOUND_RANGE: f32 = 15.0;
 

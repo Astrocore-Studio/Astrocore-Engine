@@ -446,9 +446,11 @@ dependencies = [
  "astrocore-math",
  "astrocore-net",
  "astrocore-prototypes",
+ "astrocore-resources",
  "bevy_ecs",
  "postcard",
  "serde",
+ "tempfile",
 ]
 
 [[package]]
