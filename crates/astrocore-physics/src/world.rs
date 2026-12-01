@@ -45,19 +45,23 @@ struct CellKey {
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 struct Proxy {
     root: Entity,
+    /// Этажи от `z` до `z_max` включительно: у грида их может быть несколько.
     z: i16,
+    z_max: i16,
     min: (i32, i32),
     max: (i32, i32),
 }
 
 impl Proxy {
     fn cells(self) -> impl Iterator<Item = CellKey> {
-        (self.min.0..=self.max.0).flat_map(move |x| {
-            (self.min.1..=self.max.1).map(move |y| CellKey {
-                root: self.root,
-                x,
-                y,
-                z: self.z,
+        (self.z..=self.z_max).flat_map(move |z| {
+            (self.min.0..=self.max.0).flat_map(move |x| {
+                (self.min.1..=self.max.1).map(move |y| CellKey {
+                    root: self.root,
+                    x,
+                    y,
+                    z,
+                })
             })
         })
     }
@@ -147,6 +151,9 @@ pub struct PhysicsSleep {
 /// Положение тела в его гриде или космосе карты: корень, этаж и поза. `None` — тело не
 /// стоит прямо на гриде или карте (лежит в контейнере) и в столкновениях не участвует.
 pub(crate) fn placement(world: &World, entity: Entity) -> Option<(Entity, i16, Pose)> {
+    if world.get::<astrocore_map::MapGrid>(entity).is_some() {
+        return crate::grid::grid_placement(world, entity);
+    }
     let transform = world.get::<Transform>(entity)?;
     let root = transform.grid().or(transform.map())?;
     (world.parent(entity) == Some(root)).then_some((
@@ -159,12 +166,26 @@ pub(crate) fn placement(world: &World, entity: Entity) -> Option<(Entity, i16, P
     ))
 }
 
+/// Имя фикстуры касания у тела грида.
+pub const GRID_FIXTURE: &str = "grid";
+
 fn fixture_name(fixtures: &Fixtures, index: u8) -> String {
     fixtures
         .fixtures
         .keys()
         .nth(usize::from(index))
         .cloned()
+        .unwrap_or_default()
+}
+
+/// Имя фикстуры пары: у тела грида — `grid`.
+fn pair_fixture_name(world: &World, entity: Entity, index: u8) -> String {
+    if crate::grid::is_grid_body(world, entity) {
+        return GRID_FIXTURE.to_owned();
+    }
+    world
+        .get::<Fixtures>(entity)
+        .map(|f| fixture_name(f, index))
         .unwrap_or_default()
 }
 
@@ -184,12 +205,7 @@ fn cell_range(bounds: &Box2) -> ((i32, i32), (i32, i32)) {
 }
 
 fn raise_end(world: &mut World, pair: Pair) {
-    let names = |world: &World, entity: Entity, index: u8| {
-        world
-            .get::<Fixtures>(entity)
-            .map(|f| fixture_name(f, index))
-            .unwrap_or_default()
-    };
+    let names = pair_fixture_name;
     let (a, fa, b, fb) = pair;
     let (name_a, name_b) = (names(world, a, fa), names(world, b, fb));
     world.raise(
@@ -214,15 +230,36 @@ fn raise_end(world: &mut World, pair: Pair) {
 
 /// Обновляет клетки тела в сетке поиска по его текущему положению.
 pub(crate) fn update_proxy(world: &mut World, entity: Entity) {
-    let proxy = world
+    let collides = world
         .get::<Physics>(entity)
-        .filter(|body| body.can_collide)
-        .and_then(|_| world.get::<Fixtures>(entity))
-        .and_then(|fixtures| {
+        .is_some_and(|body| body.can_collide);
+    let proxy = if !collides {
+        None
+    } else if crate::grid::is_grid_body(world, entity) {
+        placement(world, entity).and_then(|(root, _, pose)| {
+            let (bounds, z, z_max) = crate::grid::grid_bounds(world, entity, &pose)?;
+            let (min, max) = cell_range(&bounds);
+            Some(Proxy {
+                root,
+                z,
+                z_max,
+                min,
+                max,
+            })
+        })
+    } else {
+        world.get::<Fixtures>(entity).and_then(|fixtures| {
             let (root, z, pose) = placement(world, entity)?;
             let (min, max) = cell_range(&bounds_of(fixtures, &pose)?);
-            Some(Proxy { root, z, min, max })
-        });
+            Some(Proxy {
+                root,
+                z,
+                z_max: z,
+                min,
+                max,
+            })
+        })
+    };
     let previous = world.get::<Proxy>(entity).copied();
     if previous == proxy {
         return;
@@ -285,6 +322,10 @@ struct Active {
     angular_damping: f32,
     fixed_rotation: bool,
     collides: bool,
+    /// Тело грида: форма — тайлы (ADR-0023).
+    grid: bool,
+    /// Центр масс в собственных координатах.
+    local_center: Vec2,
     start_position: Vec2,
     start_rotation: Angle,
 }
@@ -292,6 +333,7 @@ struct Active {
 impl Active {
     fn load(world: &World, entity: Entity) -> Option<Self> {
         let body = world.get::<Physics>(entity)?;
+        let grid = crate::grid::is_grid_body(world, entity);
         let (root, z, pose) = placement(world, entity)?;
         Some(Self {
             entity,
@@ -307,7 +349,9 @@ impl Active {
             damping: body.linear_damping,
             angular_damping: body.angular_damping,
             fixed_rotation: body.fixed_rotation,
-            collides: body.can_collide && world.get::<Fixtures>(entity).is_some(),
+            collides: body.can_collide && (grid || world.get::<Fixtures>(entity).is_some()),
+            grid,
+            local_center: body.local_center,
             start_position: pose.position,
             start_rotation: pose.rotation,
         })
@@ -318,6 +362,11 @@ impl Active {
             position: self.position,
             rotation: self.rotation,
         }
+    }
+
+    /// Центр масс в координатах корня.
+    fn center(&self) -> Vec2 {
+        self.position + self.rotation.rotate(self.local_center)
     }
 }
 
@@ -357,6 +406,20 @@ fn detect(
     let mut checked: HashSet<(Entity, Entity)> = HashSet::new();
     for (a_index, a) in bodies.iter().enumerate() {
         if !a.collides {
+            continue;
+        }
+        if a.grid {
+            detect_grid(
+                world,
+                broadphase,
+                (a_index, a),
+                bodies,
+                index_of,
+                margin,
+                &mut checked,
+                hits,
+                wake,
+            );
             continue;
         }
         let Some(a_fixtures) = world.get::<Fixtures>(a.entity) else {
@@ -447,18 +510,103 @@ fn detect(
     }
 }
 
+/// Касания тела грида с другими гридами его корня (ADR-0023): одна пара с фикстурой
+/// `grid`, по касанию на каждую пару перекрытых тайлов.
+#[allow(clippy::too_many_arguments)]
+fn detect_grid(
+    world: &World,
+    broadphase: &Broadphase,
+    (a_index, a): (usize, &Active),
+    bodies: &[Active],
+    index_of: &HashMap<Entity, usize>,
+    margin: f32,
+    checked: &mut HashSet<(Entity, Entity)>,
+    hits: &mut Vec<Hit>,
+    wake: &mut Vec<Entity>,
+) {
+    let a_pose = a.pose();
+    let Some((bounds, z_min, z_max)) = crate::grid::grid_bounds(world, a.entity, &a_pose) else {
+        return;
+    };
+    let (min, max) = cell_range(&bounds.enlarged(margin));
+    let mut candidates: Vec<Entity> = Vec::new();
+    for z in z_min..=z_max {
+        for x in min.0..=max.0 {
+            for y in min.1..=max.1 {
+                let key = CellKey {
+                    root: a.root,
+                    x,
+                    y,
+                    z,
+                };
+                for &other in broadphase.cells.get(&key).into_iter().flatten() {
+                    if other != a.entity
+                        && crate::grid::is_grid_body(world, other)
+                        && !candidates.contains(&other)
+                    {
+                        candidates.push(other);
+                    }
+                }
+            }
+        }
+    }
+    let default = crate::body::Fixture::default();
+    for other in candidates {
+        let ordered = if a.entity < other {
+            (a.entity, other)
+        } else {
+            (other, a.entity)
+        };
+        if !checked.insert(ordered) {
+            continue;
+        }
+        let b_index = index_of.get(&other).copied();
+        let (b_pose, b_movable) = match b_index {
+            Some(index) => (bodies[index].pose(), bodies[index].inv_mass > 0.0),
+            None => {
+                let Some((_, _, pose)) = placement(world, other) else {
+                    continue;
+                };
+                let movable = world
+                    .get::<Physics>(other)
+                    .is_some_and(|body| body.inv_mass() > 0.0);
+                (pose, movable)
+            }
+        };
+        let pair = (ordered.0, 0, ordered.1, 0);
+        let mut touched = false;
+        for z in z_min..=z_max {
+            for manifold in
+                crate::grid::collide_grids(world, (a.entity, &a_pose), (other, &b_pose), z)
+            {
+                touched = true;
+                hits.push(Hit {
+                    a: a_index,
+                    b: b_index.ok_or(other),
+                    pair,
+                    normal: manifold.normal,
+                    depth: manifold.depth,
+                    point: manifold.point,
+                    hard: true,
+                    restitution: default.restitution,
+                    friction: default.friction,
+                    waking: b_index.is_none() && b_movable,
+                });
+            }
+        }
+        if touched && b_index.is_none() && b_movable {
+            wake.push(other);
+        }
+    }
+}
+
 /// Решает, запрещено ли столкновение новой пары, и запоминает касание.
 fn admit(world: &mut World, pair: Pair) -> bool {
     if let Some(&prevented) = world.resource::<Broadphase>().contacts.get(&pair) {
         return prevented;
     }
     let (a, fa, b, fb) = pair;
-    let name = |world: &World, entity: Entity, index: u8| {
-        world
-            .get::<Fixtures>(entity)
-            .map(|f| fixture_name(f, index))
-            .unwrap_or_default()
-    };
+    let name = pair_fixture_name;
     let (name_a, name_b) = (name(world, a, fa), name(world, b, fb));
     let mut prevented = false;
     if world
@@ -686,10 +834,12 @@ pub fn step_physics(world: &mut World, dt: f32, only: Option<Entity>) {
 
     for _ in 0..substeps {
         for body in &mut bodies {
-            body.position += body.velocity * step;
+            // Скорость — у центра масс; поворот — вокруг него.
+            let center = body.center() + body.velocity * step;
             if !body.fixed_rotation {
                 body.rotation = body.rotation + Angle(body.angular * step);
             }
+            body.position = center - body.rotation.rotate(body.local_center);
         }
         solve_joints(world, &joints, &mut bodies, &index_of, step);
         touching.clear();
@@ -755,7 +905,7 @@ pub fn step_physics(world: &mut World, dt: f32, only: Option<Entity>) {
                     a_body.inv_inertia,
                     a_body.velocity,
                     a_body.angular,
-                    a_body.position,
+                    a_body.center(),
                 );
                 let a_dynamic = a_body.body_type == BodyType::Dynamic;
                 let (inv_b, inv_ib, velocity_b, omega_b, center_b, b_dynamic) = match hit.b {
@@ -766,7 +916,7 @@ pub fn step_physics(world: &mut World, dt: f32, only: Option<Entity>) {
                             b.inv_inertia,
                             b.velocity,
                             b.angular,
-                            b.position,
+                            b.center(),
                             b.body_type == BodyType::Dynamic,
                         )
                     }
@@ -953,6 +1103,8 @@ pub trait PhysicsWorldExt {
 
     /// Будит тело.
     fn wake_body(&mut self, entity: Entity);
+    /// Плотность тайлов грида (ADR-0023): масса пересчитывается.
+    fn set_grid_density(&mut self, grid: Entity, density: f32);
 
     /// Сущности, фикстуры которых пересекают прямоугольник в координатах грида или карты
     /// `root` на этаже `z`.
@@ -1052,6 +1204,14 @@ impl PhysicsWorldExt for World {
         }
         body.can_collide = can_collide;
         update_proxy(self, entity);
+    }
+
+    fn set_grid_density(&mut self, grid: Entity, density: f32) {
+        let Ok(mut entity) = self.get_entity_mut(grid) else {
+            return;
+        };
+        entity.insert(crate::grid::GridPhysics { density });
+        self.refresh_fixtures(grid);
     }
 
     fn wake_body(&mut self, entity: Entity) {

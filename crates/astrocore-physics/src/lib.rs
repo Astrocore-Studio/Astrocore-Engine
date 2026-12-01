@@ -6,6 +6,7 @@
 //! внутри одного грида или космоса карты и одного этажа.
 
 mod body;
+mod grid;
 mod joint;
 mod ray;
 mod shapes;
@@ -15,7 +16,8 @@ use astrocore_ecs::{
     ComponentShutdown, ComponentStartup, EntityTerminating, EventWorldExt, GamePlugin,
     GameWorldExt, PostUpdate, RegistryWorldExt,
 };
-use astrocore_map::{AnchorStateChanged, MoveEvent};
+use astrocore_map::{AnchorStateChanged, MapGrid, MoveEvent, TileChanged};
+use astrocore_math::Vec2;
 use astrocore_net::NetRegistryWorldExt;
 use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::world::World;
@@ -24,12 +26,13 @@ pub use body::{
     BodyStatus, BodyType, CollisionGroups, Fixture, Fixtures, Physics, group_bits,
     register_collision_group,
 };
+pub use grid::GridPhysics;
 pub use joint::{DistanceJoint, Joint, JointAdded, JointKind, JointRemoved, JointWorldExt, Joints};
 pub use ray::{DistanceWorldExt, Ray, RayHit, RayWorldExt, shape_distance};
 pub use shapes::{Manifold, Pose, Shape, WorldShape, collide};
 pub use world::{
-    Broadphase, EndCollide, LINEAR_SLOP, PhysicsSleep, PhysicsWorldExt, PreventCollide,
-    SLEEP_SPEED, StartCollide, TIME_TO_SLEEP, step_physics,
+    Broadphase, EndCollide, GRID_FIXTURE, LINEAR_SLOP, PhysicsSleep, PhysicsWorldExt,
+    PreventCollide, SLEEP_SPEED, StartCollide, TIME_TO_SLEEP, step_physics,
 };
 
 /// Подключает физику: компоненты `Physics` и `Fixtures`, сетку поиска столкновений и шаг
@@ -66,6 +69,20 @@ impl GamePlugin for PhysicsPlugin {
         world.subscribe::<Fixtures, MoveEvent>(|world, entity, _| {
             world::update_proxy(world, entity);
         });
+        // Тело грида (ADR-0023): масса и рамка — по тайлам.
+        world.register_data_component::<GridPhysics>();
+        world.subscribe::<MapGrid, MoveEvent>(|world, entity, _| {
+            world::update_proxy(world, entity);
+        });
+        world.subscribe::<MapGrid, EntityTerminating>(|world, entity, _| {
+            remove_from_broadphase(world, entity);
+        });
+        world.subscribe::<MapGrid, TileChanged>(|world, entity, _| {
+            if world.get::<Physics>(entity).is_some() {
+                update_mass(world, entity);
+                world::update_proxy(world, entity);
+            }
+        });
         world.subscribe::<Fixtures, ComponentShutdown>(|world, entity, _| {
             remove_from_broadphase(world, entity);
         });
@@ -98,13 +115,20 @@ impl GamePlugin for PhysicsPlugin {
 
 /// Масса и момент инерции тела по его фикстурам.
 pub(crate) fn update_mass(world: &mut World, entity: Entity) {
-    let (mass, inertia) = world
-        .get::<Fixtures>(entity)
-        .map_or((0.0, 0.0), |fixtures| (fixtures.mass(), fixtures.inertia()));
+    let (mass, inertia, center) = if world.get::<astrocore_map::MapGrid>(entity).is_some() {
+        grid::grid_mass(world, entity)
+    } else {
+        world
+            .get::<Fixtures>(entity)
+            .map_or((0.0, 0.0, Vec2::ZERO), |fixtures| {
+                (fixtures.mass(), fixtures.inertia(), Vec2::ZERO)
+            })
+    };
     if let Some(mut body) = world.get_mut::<Physics>(entity) {
         let body = body.bypass_change_detection();
         body.mass = mass;
         body.inertia = inertia;
+        body.local_center = center;
     }
 }
 

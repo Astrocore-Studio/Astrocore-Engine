@@ -203,6 +203,10 @@ pub struct Physics {
     /// Момент инерции по фикстурам: чем больше, тем труднее раскрутить.
     #[serde(skip)]
     pub inertia: f32,
+    /// Центр масс в собственных координатах (`LocalCenter` Robust): у гридов — по тайлам,
+    /// у остальных тел — начало координат.
+    #[serde(skip)]
+    pub local_center: Vec2,
 }
 
 impl Default for Physics {
@@ -222,6 +226,7 @@ impl Default for Physics {
             sleep_time: 0.0,
             mass: 0.0,
             inertia: 0.0,
+            local_center: Vec2::ZERO,
         }
     }
 }

@@ -683,3 +683,107 @@ fn paused_bodies_stand_still_unless_they_ignore_pause() {
     assert_eq!(scene.position(still).x, 2.5);
     assert!(scene.position(ghost).x > 3.5, "{}", scene.position(ghost));
 }
+
+/// Грид-шаттл 2×2 на карте в точке `at`, динамический, без затухания.
+fn shuttle(scene: &mut Scene, at: Vec2) -> Entity {
+    let map = scene
+        .world
+        .get::<Transform>(scene.grid)
+        .unwrap()
+        .map()
+        .unwrap();
+    let shuttle = scene.world.create_grid(map);
+    scene
+        .world
+        .set_coordinates(shuttle, EntityCoordinates::new(map, at), None)
+        .unwrap();
+    let tiles = (0..2).flat_map(|x| (0..2).map(move |y| (TileCoord::new(x, y, 0), Tile::new(1))));
+    scene.world.set_tiles(shuttle, tiles);
+    scene.world.entity_mut(shuttle).insert(Physics {
+        body_type: BodyType::Dynamic,
+        fixed_rotation: false,
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        ..Physics::default()
+    });
+    scene.world.set_grid_density(shuttle, 800.0);
+    shuttle
+}
+
+#[test]
+fn grid_mass_and_center_come_from_tiles() {
+    let mut scene = Scene::new();
+    let ship = shuttle(&mut scene, Vec2::new(40.0, 0.0));
+    let body = scene.world.get::<Physics>(ship).unwrap();
+    assert_eq!(body.mass, 4.0 * 800.0);
+    assert_eq!(body.local_center, Vec2::new(1.0, 1.0));
+    // Четыре квадрата 1×1 в 0,5 от центра по каждой оси: 4·(1/6 + 0,5) · 800.
+    assert!((body.inertia - 4.0 * (1.0 / 6.0 + 0.5) * 800.0).abs() < 1e-2);
+    // Новый тайл меняет массу.
+    scene
+        .world
+        .set_tile(ship, TileCoord::new(2, 0, 0), Tile::new(1));
+    assert_eq!(scene.world.get::<Physics>(ship).unwrap().mass, 5.0 * 800.0);
+}
+
+#[test]
+fn grid_moves_and_spins_about_its_center_of_mass() {
+    let mut scene = Scene::new();
+    let ship = shuttle(&mut scene, Vec2::new(40.0, 0.0));
+    let crew = scene
+        .world
+        .spawn_attached("Crate", EntityCoordinates::new(ship, Vec2::new(0.5, 0.5)))
+        .unwrap();
+    scene.world.set_linear_velocity(ship, Vec2::new(2.0, 0.0));
+    scene.run(30);
+    let moved = scene.world.get::<Transform>(ship).unwrap().local_position();
+    // Секунда (30 тактов) при 2 тайлах в секунду.
+    assert!((moved.x - 42.0).abs() < 0.05, "{moved:?}");
+    // Груз на гриде едет вместе с ним.
+    assert_eq!(scene.position(crew), Vec2::new(0.5, 0.5));
+    // Вращение — вокруг центра масс: он стоит на месте.
+    scene.world.set_linear_velocity(ship, Vec2::ZERO);
+    scene.world.set_angular_velocity(ship, std::f32::consts::PI);
+    let center_before = moved + Vec2::new(1.0, 1.0);
+    scene.run(30);
+    let transform = scene.world.get::<Transform>(ship).unwrap();
+    let center_after =
+        transform.local_position() + transform.local_rotation().rotate(Vec2::new(1.0, 1.0));
+    assert!(
+        (center_after - center_before).length() < 0.05,
+        "{center_after:?}"
+    );
+    assert!(transform.local_rotation().0.abs() > 1.0);
+}
+
+#[test]
+fn grids_collide_with_grids_and_raise_contacts() {
+    let mut scene = Scene::new();
+    scene.world.init_resource::<Log>();
+    scene
+        .world
+        .subscribe::<Physics, StartCollide>(|world, entity, event| {
+            if event.our_fixture == GRID_FIXTURE {
+                let text = format!("{entity:?}");
+                world.resource_mut::<Log>().0.push(text);
+            }
+        });
+    let first = shuttle(&mut scene, Vec2::new(40.0, 0.0));
+    let second = shuttle(&mut scene, Vec2::new(45.0, 0.0));
+    scene.world.set_linear_velocity(first, Vec2::new(4.0, 0.0));
+    scene.run(60);
+    let a = scene
+        .world
+        .get::<Transform>(first)
+        .unwrap()
+        .local_position();
+    let b = scene
+        .world
+        .get::<Transform>(second)
+        .unwrap()
+        .local_position();
+    // Гриды не прошли друг сквозь друга, удар толкнул второй.
+    assert!(b.x - a.x >= 2.0 - 0.1, "{a:?} {b:?}");
+    assert!(b.x > 45.0);
+    assert!(!scene.world.resource::<Log>().0.is_empty());
+}
