@@ -112,13 +112,18 @@ impl Broadphase {
     }
 }
 
-/// Фикстуры двух тел начали касаться. Поднимается на обоих телах.
+/// Фикстуры двух тел начали касаться. Поднимается на обоих телах, до того как касание
+/// разрешено: скорости тел — ещё до удара (`StartCollideEvent`).
 #[derive(Debug, Clone)]
 pub struct StartCollide {
     pub our_entity: Entity,
     pub other_entity: Entity,
     pub our_fixture: String,
     pub other_fixture: String,
+    /// Точки касания на карте (`WorldPoints`); пусто, если касание началось без точки.
+    pub world_points: Vec<Vec2>,
+    /// Нормаль касания на карте от нашего тела к другому (`WorldNormal`).
+    pub world_normal: Vec2,
 }
 
 /// Фикстуры двух тел перестали касаться. Поднимается на обоих телах.
@@ -600,8 +605,29 @@ fn detect_grid(
     }
 }
 
-/// Решает, запрещено ли столкновение новой пары, и запоминает касание.
-fn admit(world: &mut World, pair: Pair) -> bool {
+/// Точка в координатах корня (карты или грида) — на карте.
+fn root_to_world(world: &World, root: Entity, point: Vec2) -> Vec2 {
+    if world.get::<astrocore_map::Map>(root).is_some() {
+        return point;
+    }
+    world
+        .world_transform(root)
+        .map_or(point, |at| at.to_world(point))
+}
+
+/// Нормаль в осях корня — на карте.
+fn root_dir_to_world(world: &World, root: Entity, dir: Vec2) -> Vec2 {
+    if world.get::<astrocore_map::Map>(root).is_some() {
+        return dir;
+    }
+    world
+        .world_transform(root)
+        .map_or(dir, |at| at.rotation.rotate(dir))
+}
+
+/// Решает, запрещено ли столкновение новой пары, и запоминает касание. `contact` — точка
+/// касания на карте и нормаль от первого тела пары ко второму.
+fn admit(world: &mut World, pair: Pair, contact: Option<(Vec2, Vec2)>) -> bool {
     if let Some(&prevented) = world.resource::<Broadphase>().contacts.get(&pair) {
         return prevented;
     }
@@ -635,9 +661,14 @@ fn admit(world: &mut World, pair: Pair) -> bool {
     if prevented {
         return prevented;
     }
-    for (our, other, our_fixture, other_fixture) in
-        [(a, b, &name_a, &name_b), (b, a, &name_b, &name_a)]
-    {
+    let (world_points, normal) = match contact {
+        Some((point, normal)) => (vec![point], normal),
+        None => (Vec::new(), Vec2::ZERO),
+    };
+    for (our, other, our_fixture, other_fixture, world_normal) in [
+        (a, b, &name_a, &name_b, normal),
+        (b, a, &name_b, &name_a, -normal),
+    ] {
         world.raise(
             our,
             &mut StartCollide {
@@ -645,6 +676,8 @@ fn admit(world: &mut World, pair: Pair) -> bool {
                 other_entity: other,
                 our_fixture: our_fixture.clone(),
                 other_fixture: other_fixture.clone(),
+                world_points: world_points.clone(),
+                world_normal,
             },
         );
     }
@@ -1010,7 +1043,24 @@ pub fn step_physics(world: &mut World, dt: f32, only: Option<Entity>) {
                 if iteration == 0 {
                     touching.insert(hit.pair);
                 }
-                let prevented = admit(world, hit.pair);
+                let known = world
+                    .resource::<Broadphase>()
+                    .contacts
+                    .contains_key(&hit.pair);
+                let contact = (!known).then(|| {
+                    let body = &bodies[hit.a];
+                    // Нормаль касания — от тела `a` к другому; в паре первым может быть другое.
+                    let normal = if hit.pair.0 == body.entity {
+                        hit.normal
+                    } else {
+                        -hit.normal
+                    };
+                    (
+                        root_to_world(world, body.root, hit.point),
+                        root_dir_to_world(world, body.root, normal),
+                    )
+                });
+                let prevented = admit(world, hit.pair, contact);
                 if !hit.hard || prevented || hit.depth <= LINEAR_SLOP {
                     continue;
                 }

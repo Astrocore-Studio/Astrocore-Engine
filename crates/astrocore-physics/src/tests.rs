@@ -882,3 +882,33 @@ fn weld_joint_moves_two_grids_as_one() {
     assert!(scene.world.remove_joint(right, "dock"));
     assert!(scene.world.joint(left, "dock").is_none());
 }
+
+#[test]
+fn grid_contacts_report_world_point_and_normal() {
+    #[derive(bevy_ecs::resource::Resource, Default)]
+    struct Contacts(Vec<(Entity, Vec<Vec2>, Vec2)>);
+    let mut scene = Scene::new();
+    scene.world.init_resource::<Contacts>();
+    scene
+        .world
+        .subscribe::<Physics, StartCollide>(|world, entity, event| {
+            if event.our_fixture == GRID_FIXTURE {
+                let record = (entity, event.world_points.clone(), event.world_normal);
+                world.resource_mut::<Contacts>().0.push(record);
+            }
+        });
+    let first = shuttle(&mut scene, Vec2::new(40.0, 0.0));
+    let second = shuttle(&mut scene, Vec2::new(45.0, 0.0));
+    scene.world.set_linear_velocity(first, Vec2::new(4.0, 0.0));
+    scene.run(60);
+    let contacts = &scene.world.resource::<Contacts>().0;
+    let ours = contacts.iter().find(|(e, ..)| *e == first).unwrap();
+    let theirs = contacts.iter().find(|(e, ..)| *e == second).unwrap();
+    // Точка — на стыке у x = 45, нормаль — от нашего грида к другому.
+    assert_eq!(ours.1.len(), 1);
+    assert!((ours.1[0].x - 45.0).abs() < 0.3, "{:?}", ours.1);
+    assert!((0.0..=2.0).contains(&ours.1[0].y), "{:?}", ours.1);
+    assert!(ours.2.x > 0.9, "{:?}", ours.2);
+    assert_eq!(theirs.1, ours.1);
+    assert!((theirs.2 + ours.2).length() < 1e-5);
+}
