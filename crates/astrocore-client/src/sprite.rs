@@ -228,7 +228,7 @@ pub struct ResolvedLayer {
 pub const UNSHADED: &str = "unshaded";
 
 /// Путь ресурса картинки: пути спрайтов в данных отсчитываются от каталога `Textures`.
-fn texture_path(path: &str) -> String {
+pub(crate) fn texture_path(path: &str) -> String {
     let trimmed = path.trim_start_matches('/');
     if trimmed.starts_with("Textures/") {
         trimmed.to_owned()

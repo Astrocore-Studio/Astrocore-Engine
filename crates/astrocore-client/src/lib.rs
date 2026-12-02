@@ -7,6 +7,7 @@ mod input;
 mod lighting;
 mod sprite;
 mod textures;
+mod ui_images;
 mod unshaded;
 mod view;
 mod visualizer;
@@ -28,6 +29,7 @@ pub use sprite::{
     register_draw_depth,
 };
 pub use textures::{PIXELS_PER_TILE, StateTexture, Textures, rsi_direction};
+pub use ui_images::{UiSpriteView, UiTexture};
 pub use unshaded::{UNSHADED_LAYER, UnshadedCamera, UnshadedMaterial};
 pub use view::{
     EntityViewport, Eye, GameResources, VIEW_TILES, Views, WorldCamera, entity_label,
@@ -148,6 +150,8 @@ impl Plugin for ClientPlugin {
                     view::sync_entities,
                     view::follow_view,
                     view::follow_entity_viewports,
+                    ui_images::resolve_ui_textures,
+                    ui_images::build_sprite_views,
                     view::apply_eye,
                     unshaded::follow_world_camera,
                     lighting::update_lighting,
