@@ -6,8 +6,11 @@
 //! игры слоями друг на друге с их цветами (`SpriteView` Robust) и перестраивается, когда
 //! слои спрайта меняются.
 //!
-//! Отличия от Robust: вид спрайта не учитывает сдвиг, масштаб и поворот слоёв — слои
-//! растянуты на весь узел; анимация не идёт (первый кадр).
+//! Вид спрайта с масштабом ([`UiSpriteView::pixels_per_tile`], `SpriteView.Scale` при
+//! `StretchMode.None`) ставит слои их размером и сдвигом от середины узла; без масштаба слои
+//! растянуты на весь узел.
+//!
+//! Отличия от Robust: поворот слоёв не учитывается; анимация не идёт (первый кадр).
 
 use bevy::prelude::*;
 
@@ -80,6 +83,20 @@ pub struct UiSpriteView {
     pub entity: bevy_ecs::entity::Entity,
     /// Направление набора RSI: юг 0, север 1, восток 2, запад 3.
     pub direction: u8,
+    /// Пикселей узла на тайл: слои своего размера и со сдвигом от середины; `None` — слои
+    /// растянуты на весь узел.
+    pub pixels_per_tile: Option<f32>,
+}
+
+impl UiSpriteView {
+    /// Вид, растянутый на узел, направление «юг».
+    pub fn new(entity: bevy_ecs::entity::Entity) -> Self {
+        Self {
+            entity,
+            direction: 0,
+            pixels_per_tile: None,
+        }
+    }
 }
 
 /// Слои, по которым построен вид спрайта.
@@ -170,6 +187,28 @@ pub(crate) fn resolve_ui_textures(
     }
 }
 
+/// Место слоя в узле с масштабом: размер в пикселях и левый верхний угол от середины узла.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LayerPlace {
+    pub size: Vec2,
+    pub corner: Vec2,
+}
+
+/// Слой размером `size` тайлов с масштабом и сдвигом (ось Y мира — вверх, узла — вниз).
+pub(crate) fn layer_place(
+    size: Vec2,
+    scale: astrocore_math::Vec2,
+    offset: astrocore_math::Vec2,
+    pixels_per_tile: f32,
+) -> LayerPlace {
+    let size = Vec2::new(size.x * scale.x, size.y * scale.y) * pixels_per_tile;
+    let center = Vec2::new(offset.x, -offset.y) * pixels_per_tile;
+    LayerPlace {
+        size,
+        corner: center - size / 2.0,
+    }
+}
+
 /// Узлы с [`UiSpriteView`] показывают слои спрайта сущности; при смене слоёв —
 /// перестраиваются.
 #[allow(clippy::too_many_arguments)]
@@ -219,17 +258,40 @@ pub(crate) fn build_sprite_views(
             };
             let c = layer.color;
             node.color = Color::srgba(c.r, c.g, c.b, c.a);
-            commands.spawn((
-                ChildOf(entity),
-                SpriteViewLayer,
-                Node {
+            let place = match view.pixels_per_tile {
+                None => Node {
                     position_type: PositionType::Absolute,
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
                     ..default()
                 },
-                node,
-            ));
+                Some(ppt) => {
+                    let Some(size) = crate::world_icons::source_size(
+                        &resources,
+                        &mut textures,
+                        &mut images,
+                        &mut layouts,
+                        &layer.source,
+                    ) else {
+                        continue;
+                    };
+                    let place = layer_place(size, layer.scale, layer.offset, ppt);
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(50.0),
+                        top: Val::Percent(50.0),
+                        width: Val::Px(place.size.x),
+                        height: Val::Px(place.size.y),
+                        margin: UiRect {
+                            left: Val::Px(place.corner.x),
+                            top: Val::Px(place.corner.y),
+                            ..default()
+                        },
+                        ..default()
+                    }
+                }
+            };
+            commands.spawn((ChildOf(entity), SpriteViewLayer, place, node));
         }
         commands.entity(entity).insert(SpriteViewBuilt(wanted));
     }
@@ -289,6 +351,19 @@ mod tests {
         );
         assert_eq!(prototype_icon(&prototypes, "Bare"), None);
         assert_eq!(prototype_icon(&prototypes, "Missing"), None);
+    }
+
+    #[test]
+    fn scaled_layers_keep_their_size_and_offset() {
+        // Цифра 8×8 пикселей (¼ тайла) со сдвигом (0,25; 0) в узле 64 пикселя на тайл.
+        let place = layer_place(
+            Vec2::splat(0.25),
+            astrocore_math::Vec2::ONE,
+            astrocore_math::Vec2::new(0.25, 0.125),
+            64.0,
+        );
+        assert_eq!(place.size, Vec2::splat(16.0));
+        assert_eq!(place.corner, Vec2::new(8.0, -16.0));
     }
 
     #[test]
