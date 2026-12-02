@@ -304,6 +304,29 @@ fn far_entities_arrive_only_when_player_comes_near() {
 }
 
 #[test]
+fn a_session_override_sends_an_entity_without_a_position() {
+    use astrocore_ecs::LifecycleWorldExt;
+    let mut link = Link::new();
+    let session = link.join();
+    let mind = link.server.spawn_uninitialized();
+    link.server.entity_mut(mind).insert(Label {
+        text: "разум".into(),
+    });
+    link.server.initialize_and_start(mind, false);
+    link.pump(2);
+    assert!(link.on_client(mind).is_none());
+    link.server
+        .resource_mut::<PvsOverrides>()
+        .per_session
+        .entry(session)
+        .or_default()
+        .push(mind);
+    link.pump(2);
+    let on_client = link.on_client(mind).unwrap();
+    assert_eq!(link.client.get::<Label>(on_client).unwrap().text, "разум");
+}
+
+#[test]
 fn a_view_subscription_shows_what_is_around_another_entity() {
     use crate::pvs::ViewSubscriberWorldExt;
     let mut link = Link::new();

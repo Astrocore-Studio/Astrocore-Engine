@@ -657,8 +657,12 @@ fn build(
         while let Some(parent) = world.parent(chain[chain.len() - 1]) {
             chain.push(parent);
         }
+        // Как в Robust: принудительно видимая сущность уходит и без положения (разум, роли
+        // в пустоте); её предки — только с положением.
         for &ancestor in chain.iter().rev() {
-            if mark(&mut sync.seen, ancestor) && world.get::<Transform>(ancestor).is_some() {
+            if mark(&mut sync.seen, ancestor)
+                && (ancestor == entity || world.get::<Transform>(ancestor).is_some())
+            {
                 visible.groups.push(visible.entities.len() as u32);
                 visible.entities.push(ancestor);
             }
