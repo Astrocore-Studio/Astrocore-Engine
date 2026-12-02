@@ -30,9 +30,12 @@ pub mod functions {
     pub const SHOW_DEBUG_CONSOLE: &str = "ShowDebugConsole";
     pub const SHOW_ESCAPE_MENU: &str = "ShowEscapeMenu";
     pub const TOGGLE_FULLSCREEN: &str = "ToggleFullscreen";
+    pub const CAMERA_ROTATE_LEFT: &str = "CameraRotateLeft";
+    pub const CAMERA_ROTATE_RIGHT: &str = "CameraRotateRight";
+    pub const CAMERA_RESET: &str = "CameraReset";
 
     /// Функции общего контекста движка (`EngineContexts.SetupContexts`).
-    pub const COMMON: [&str; 9] = [
+    pub const COMMON: [&str; 12] = [
         USE,
         USE_SECONDARY,
         UI_CLICK,
@@ -42,6 +45,9 @@ pub mod functions {
         HIDE_UI,
         SHOW_DEBUG_CONSOLE,
         SHOW_ESCAPE_MENU,
+        CAMERA_ROTATE_RIGHT,
+        CAMERA_ROTATE_LEFT,
+        CAMERA_RESET,
     ];
 
     /// Функции движения: контекст `human` движка.

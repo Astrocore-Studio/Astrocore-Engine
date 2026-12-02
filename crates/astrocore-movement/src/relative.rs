@@ -11,8 +11,9 @@
 //! цель округляется до стороны света; смена карты сбрасывает всё; вернулся на прежний грид
 //! до срока — ожидание снимается.
 //! Отличие: при пересчёте неподтверждённых кадров клиента время не откатывается.
-//! Нет пока: поворота камеры клавишами (`RotateCamera`, `ResetCamera`), передачи ввода
-//! другой сущности (`RelayInputMover`).
+//! Поворот камеры клавишами — [`rotate_camera`] и [`reset_camera`] (`RotateCamera`,
+//! `ResetCamera`); блокировку поворота (`CameraRotationLocked`) проверяет вызывающий.
+//! Нет пока: передачи ввода другой сущности (`RelayInputMover`).
 
 use std::time::Duration;
 
@@ -120,6 +121,30 @@ pub fn try_update_relative(world: &mut World, entity: Entity) -> bool {
     mover.relative_rotation = mover.relative_rotation - diff;
     mover.relative_entity = relative;
     true
+}
+
+/// Повернуть камеру (`RotateCamera`): цель добавочного поворота сдвигается на угол.
+pub fn rotate_camera(world: &mut World, entity: Entity, angle: Angle) {
+    if let Some(mut mover) = world.get_mut::<InputMover>(entity) {
+        mover.target_relative_rotation = mover.target_relative_rotation + angle;
+    }
+}
+
+/// Вернуть камеру (`ResetCamera`): сначала оси нового грида, если он сменился; цель
+/// добавочного поворота — ноль, ожидание смены осей снимается.
+pub fn reset_camera(world: &mut World, entity: Entity) {
+    if world.get::<InputMover>(entity).is_none() {
+        return;
+    }
+    let updated = try_update_relative(world, entity);
+    let Some(mut mover) = world.get_mut::<InputMover>(entity) else {
+        return;
+    };
+    if !updated && mover.target_relative_rotation == Angle::ZERO {
+        return;
+    }
+    mover.lerp_target = Duration::ZERO;
+    mover.target_relative_rotation = Angle::ZERO;
 }
 
 /// Добавочный поворот догоняет цель (`LerpRotation`).

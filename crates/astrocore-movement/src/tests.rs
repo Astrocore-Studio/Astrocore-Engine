@@ -495,3 +495,44 @@ fn input_axes_follow_a_new_grid_after_a_second_and_turn_smoothly() {
     assert_eq!(mover.relative_entity, Some(other));
     assert_eq!(mover.relative_rotation, Angle::ZERO);
 }
+
+#[test]
+fn camera_turns_by_keys_and_resets() {
+    let mut world = World::new();
+    world.add_plugin(NetServerPlugin);
+    world.add_plugin(PhysicsPlugin::SERVER);
+    world.add_plugin(MovementServerPlugin);
+    setup(&mut world);
+    let (map, _) = world.create_map(true);
+    let station = world.create_grid(map);
+    world.set_tiles(
+        station,
+        (0..10).flat_map(|x| (0..10).map(move |y| (TileCoord::new(x, y, 0), Tile::new(1)))),
+    );
+    let mob = world
+        .spawn_attached("Mob", EntityCoordinates::new(station, Vec2::new(5.5, 5.5)))
+        .unwrap();
+    // Влево — на восток (90°): цель сдвигается сразу, вид догоняет плавно.
+    relative::rotate_camera(&mut world, mob, Angle::degrees(90.0));
+    let mover = world.get::<InputMover>(mob).unwrap();
+    assert!(
+        mover
+            .target_relative_rotation
+            .equals_approx(Angle::degrees(90.0), 0.001)
+    );
+    assert_eq!(mover.relative_rotation, Angle::ZERO);
+    for _ in 0..90 {
+        world.run_tick();
+    }
+    let mover = world.get::<InputMover>(mob).unwrap();
+    assert_eq!(mover.relative_rotation, mover.target_relative_rotation);
+    // Сброс — цель снова ноль.
+    relative::reset_camera(&mut world, mob);
+    assert_eq!(
+        world
+            .get::<InputMover>(mob)
+            .unwrap()
+            .target_relative_rotation,
+        Angle::ZERO
+    );
+}
