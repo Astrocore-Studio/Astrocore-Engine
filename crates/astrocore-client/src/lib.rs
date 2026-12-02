@@ -12,6 +12,7 @@ mod unshaded;
 mod view;
 mod visualizer;
 mod windows;
+mod world_icons;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -37,6 +38,7 @@ pub use view::{
 };
 pub use visualizer::{GenericVisualizer, SpriteLayerData};
 pub use windows::{Tooltip, UiAction, UiHover, UiStyle, WindowKinds, spawn_button, spawn_label};
+pub use world_icons::{WorldIcon, WorldIcons, source_size, sprite_local_bounds};
 
 /// Мир игры клиента. Ресурс приложения Bevy.
 #[derive(Resource)]
@@ -149,6 +151,7 @@ impl Plugin for ClientPlugin {
                     view::sync_chunks,
                     view::sync_entities,
                     view::follow_view,
+                    world_icons::sync_world_icons,
                     view::follow_entity_viewports,
                     ui_images::resolve_ui_textures,
                     ui_images::build_sprite_views,
