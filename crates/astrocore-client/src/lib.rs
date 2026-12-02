@@ -29,7 +29,7 @@ pub use sprite::{
     register_draw_depth,
 };
 pub use textures::{PIXELS_PER_TILE, StateTexture, Textures, rsi_direction};
-pub use ui_images::{UiSpriteView, UiTexture};
+pub use ui_images::{UiSpriteView, UiTexture, image_node, prototype_icon};
 pub use unshaded::{UNSHADED_LAYER, UnshadedCamera, UnshadedMaterial};
 pub use view::{
     EntityViewport, Eye, GameResources, VIEW_TILES, Views, WorldCamera, entity_label,
