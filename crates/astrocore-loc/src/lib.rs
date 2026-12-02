@@ -7,9 +7,14 @@
 
 mod compat;
 mod grammar;
+mod markup;
 mod names;
 
 pub use grammar::{EntityArg, Grammar, escape_parameter, escape_text, indefinite_article};
+pub use markup::{
+    MarkupError, MarkupNode, MarkupParameter, parse_markup, parse_markup_permissive, plain_text,
+    remove_markup,
+};
 pub use names::{EntityNameWorldExt, EntityNames, EntityText};
 
 use std::collections::HashMap;

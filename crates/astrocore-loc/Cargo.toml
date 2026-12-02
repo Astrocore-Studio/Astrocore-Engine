@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 astrocore-ecs.workspace = true
+astrocore-math.workspace = true
 astrocore-prototypes.workspace = true
 astrocore-resources.workspace = true
 bevy_ecs.workspace = true

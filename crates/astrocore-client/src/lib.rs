@@ -5,6 +5,7 @@
 mod audio;
 mod input;
 mod lighting;
+mod rich_text;
 mod sprite;
 mod textures;
 mod ui_images;
@@ -25,6 +26,9 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 pub use audio::MasterVolume;
 pub use input::{Bindings, Cursor, Hovered, KeyboardFocus, PointerCapture, key_name, mouse_name};
 pub use lighting::{Lighting, TEXELS_PER_TILE};
+pub use rich_text::{
+    FontSpec, MarkupContext, MarkupTagHandler, MarkupTags, RichText, TextPiece, markup_pieces,
+};
 pub use sprite::{
     DrawDepth, LayerSource, ResolvedLayer, Sprite, SpriteLayer, draw_depth_named,
     register_draw_depth,
@@ -125,6 +129,7 @@ impl Plugin for ClientPlugin {
         lighting::build(app);
         unshaded::build(app);
         windows::build(app);
+        rich_text::build(app);
         app.init_resource::<Views>()
             .init_resource::<Bindings>()
             .init_resource::<MasterVolume>()

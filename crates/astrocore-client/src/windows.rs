@@ -16,22 +16,39 @@ use bevy::window::PrimaryWindow;
 use crate::Game;
 use crate::view::{GameResources, entity_label};
 
-/// Шрифт интерфейса с кириллицей из ресурсов игры.
-const FONT_PATH: &str = "Fonts/NotoSans/NotoSans-Regular.ttf";
+/// Шрифты интерфейса с кириллицей из ресурсов игры по идентификатору (`fonts.yml` SS14):
+/// первый — основной.
+const FONTS: [(&str, &str); 4] = [
+    ("Default", "Fonts/NotoSans/NotoSans-Regular.ttf"),
+    ("DefaultBold", "Fonts/NotoSans/NotoSans-Bold.ttf"),
+    ("DefaultItalic", "Fonts/NotoSans/NotoSans-Italic.ttf"),
+    (
+        "DefaultBoldItalic",
+        "Fonts/NotoSans/NotoSans-BoldItalic.ttf",
+    ),
+];
 
 const FRAME: Color = Color::srgb(0.11, 0.12, 0.15);
 const TITLE: Color = Color::srgb(0.17, 0.19, 0.25);
 const BORDER: Color = Color::srgb(0.30, 0.33, 0.42);
 const BUTTON: Color = Color::srgb(0.24, 0.27, 0.36);
-const TEXT: Color = Color::srgb(0.90, 0.91, 0.94);
+pub(crate) const TEXT: Color = Color::srgb(0.90, 0.91, 0.94);
 
 /// Шрифт и размеры текста интерфейса.
 #[derive(Resource, Clone, Default)]
 pub struct UiStyle {
+    /// Основной шрифт.
     pub font: Handle<Font>,
+    /// Шрифты по идентификатору.
+    pub fonts: HashMap<String, Handle<Font>>,
 }
 
 impl UiStyle {
+    /// Шрифт по идентификатору; неизвестный — основной.
+    pub fn font_by_id(&self, id: &str) -> Handle<Font> {
+        self.fonts.get(id).unwrap_or(&self.font).clone()
+    }
+
     /// Текст интерфейса заданного размера.
     pub fn text(&self, text: impl Into<String>, size: f32) -> impl Bundle {
         (
@@ -201,11 +218,18 @@ pub(crate) fn load_font(
     mut fonts: ResMut<Assets<Font>>,
     mut style: ResMut<UiStyle>,
 ) {
-    let loaded = resources
-        .and_then(|resources| resources.0.read(FONT_PATH).ok())
-        .map(Font::from_bytes);
-    if let Some(font) = loaded {
-        style.font = fonts.add(font);
+    let Some(resources) = resources else {
+        return;
+    };
+    for (index, (id, path)) in FONTS.into_iter().enumerate() {
+        let Ok(bytes) = resources.0.read(path) else {
+            continue;
+        };
+        let handle = fonts.add(Font::from_bytes(bytes));
+        if index == 0 {
+            style.font = handle.clone();
+        }
+        style.fonts.insert(id.to_owned(), handle);
     }
 }
 

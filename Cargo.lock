@@ -558,6 +558,7 @@ version = "0.1.0"
 dependencies = [
  "astrocore-data",
  "astrocore-ecs",
+ "astrocore-math",
  "astrocore-prototypes",
  "astrocore-resources",
  "bevy_ecs",
