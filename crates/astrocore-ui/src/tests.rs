@@ -48,6 +48,10 @@ fn setup(world: &mut World) {
     world.insert_resource(prototypes);
 }
 
+/// Итог проверки досягаемости, который ставит тест.
+#[derive(bevy_ecs::resource::Resource)]
+struct ForcedRange(Option<UiRangeResult>);
+
 #[test]
 fn bound_ui_opens_updates_receives_messages_and_closes() {
     let mut server = World::new();
@@ -189,6 +193,26 @@ fn bound_ui_opens_updates_receives_messages_and_closes() {
             .count(),
         2
     );
+
+    // Проверка досягаемости (`BoundUserInterfaceCheckRangeEvent`): «доступно» держит окно и
+    // вдали, «недоступно» закрывает и вблизи.
+    server.insert_resource(ForcedRange(Some(UiRangeResult::Pass)));
+    server.subscribe_broadcast::<UiRangeCheck>(|world, event| {
+        if let Some(result) = world.resource::<ForcedRange>().0 {
+            event.result = result;
+        }
+    });
+    assert!(server.open_ui(console, KEY, player));
+    astrocore_map::TransformWorldExt::set_coordinates(&mut server, player, at(9.5), None).unwrap();
+    pump(&mut server, &mut client);
+    pump(&mut server, &mut client);
+    assert!(server.ui_open_for(console, KEY, player));
+    server.insert_resource(ForcedRange(Some(UiRangeResult::Fail)));
+    astrocore_map::TransformWorldExt::set_coordinates(&mut server, player, at(1.5), None).unwrap();
+    pump(&mut server, &mut client);
+    pump(&mut server, &mut client);
+    assert!(!server.ui_open_for(console, KEY, player));
+    server.insert_resource(ForcedRange(None));
 
     // Удаление сущности закрывает её окна.
     assert!(server.open_ui(console, KEY, player));

@@ -430,6 +430,57 @@ fn receive_from_server(world: &mut World, event: &mut NetEvent<UiServerMessage>)
     }
 }
 
+/// Итог проверки досягаемости окна (`BoundUserInterfaceRangeResult`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UiRangeResult {
+    /// Обычная проверка расстояния.
+    #[default]
+    Default,
+    /// Окно доступно.
+    Pass,
+    /// Окно недоступно.
+    Fail,
+}
+
+/// Проверка досягаемости окна (`BoundUserInterfaceCheckRangeEvent`): поднимается на сущности
+/// окна, затем широковещательно; обработчики меняют итог.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiRangeCheck {
+    pub target: Entity,
+    pub key: String,
+    pub interaction_range: f32,
+    pub actor: Entity,
+    pub result: UiRangeResult,
+}
+
+/// Доступно ли окно игроку (`CheckRange`): та же карта, затем событие проверки, затем
+/// расстояние.
+fn check_range(world: &mut World, target: Entity, key: &str, range: f32, actor: Entity) -> bool {
+    let (Some(here), Some(there)) = (world.map_coordinates(target), world.map_coordinates(actor))
+    else {
+        return false;
+    };
+    if here.map != there.map {
+        return false;
+    }
+    let mut event = UiRangeCheck {
+        target,
+        key: key.to_owned(),
+        interaction_range: range,
+        actor,
+        result: UiRangeResult::Default,
+    };
+    world.raise(target, &mut event);
+    world.raise_broadcast(&mut event);
+    match event.result {
+        UiRangeResult::Pass => true,
+        UiRangeResult::Fail => false,
+        UiRangeResult::Default => {
+            here.z == there.z && here.position.distance(there.position) <= range
+        }
+    }
+}
+
 /// Сервер: закрывает окна игроков, которые отошли, вышли или исчезли.
 fn close_out_of_range(world: &mut World) {
     let active: Vec<Entity> = world
@@ -443,28 +494,25 @@ fn close_out_of_range(world: &mut World) {
             world.resource_mut::<UiRegistry>().active.remove(&entity);
             continue;
         };
-        let here = world.map_coordinates(entity);
+        let checks: Vec<(String, f32, Entity)> = ui
+            .actors
+            .iter()
+            .flat_map(|(key, actors)| {
+                let range = ui
+                    .interfaces
+                    .get(key)
+                    .map_or(0.0, |data| data.interaction_range);
+                actors.iter().map(move |actor| (key.clone(), range, *actor))
+            })
+            .collect();
         let mut closing: Vec<(String, Entity)> = Vec::new();
-        for (key, actors) in &ui.actors {
-            let range = ui
-                .interfaces
-                .get(key)
-                .map_or(0.0, |data| data.interaction_range);
-            for actor in actors {
-                let near = world.is_alive(*actor)
-                    && session_of(world, *actor).is_some()
-                    && (range <= 0.0
-                        || match (here, world.map_coordinates(*actor)) {
-                            (Some(a), Some(b)) => {
-                                a.map == b.map
-                                    && a.z == b.z
-                                    && a.position.distance(b.position) <= range
-                            }
-                            _ => false,
-                        });
-                if !near {
-                    closing.push((key.clone(), *actor));
-                }
+        for (key, range, actor) in checks {
+            // Без дальности окно не проверяется (`InteractionRange <= 0`).
+            let near = world.is_alive(actor)
+                && session_of(world, actor).is_some()
+                && (range <= 0.0 || check_range(world, entity, &key, range, actor));
+            if !near {
+                closing.push((key, actor));
             }
         }
         for (key, actor) in closing {
